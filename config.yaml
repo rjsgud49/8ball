@@ -1,0 +1,17 @@
+# 모든 튜닝값. 비율(ratio) 값은 테이블 긴 변 길이 기준이라 해상도와 무관.
+
+capture:
+  region: null        # [x, y, w, h] 물리 픽셀. null이면 첫 실행 때 드래그로 선택 후 여기 저장됨
+  monitor: 1          # 영역 선택에 쓸 모니터 (mss 번호, 1 = 주 모니터)
+
+table:
+  # 천(cloth) 색 HSV 범위. OpenCV 기준 H 0~179, S/V 0~255. 기본값 = 파란 천
+  cloth_hsv_lower: [90, 80, 40]
+  cloth_hsv_upper: [130, 255, 255]
+  blur: 5                 # 가우시안 블러 커널 (홀수)
+  morph_kernel: 9         # 마스크 구멍/잡티 정리용 커널 (홀수). 공이 천에 구멍을 내므로 공보다 크게 X, close로 메움
+  min_area_ratio: 0.15    # 천 면적이 프레임의 이 비율보다 작으면 "테이블 없음"
+  inset_ratio: 0.0        # 쿠션까지 천 색이면 >0 으로 안쪽 경계까지 줄임 (긴 변 대비)
+  pocket_offset:          # + 는 바깥쪽(구멍 방향), 긴 변 대비 비율
+    corner: 0.0
+    side: 0.0
