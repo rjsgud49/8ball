@@ -12,6 +12,7 @@ class Table:
     corners: np.ndarray  # (4,2) float32, 순서 tl, tr, br, bl (플레이 영역 = 쿠션 안쪽)
     pockets: np.ndarray  # (6,2) float32, 순서 tl, tr, br, bl, 긴 변 중점 2개
     mask: np.ndarray     # uint8 프레임 크기, 플레이 영역 = 255 (balls.py 가 사용)
+    pocket_dirs: np.ndarray  # (6,2) 포켓 입구가 바깥으로 열린 방향 단위벡터 (코너 = 두 쿠션의 이등분선)
 
     @property
     def long_side(self) -> float:
@@ -87,9 +88,12 @@ def detect_table(frame: np.ndarray, cfg: dict) -> Table | None:
     off_s = t["pocket_offset"]["side"] * long_side
     pockets = [p + off_c * _unit(p - center) for p in corners] + [m + off_s * _unit(m - center) for m in sides]
 
+    dirs = [-_unit(_unit(corners[(i + 1) % 4] - p) + _unit(corners[(i - 1) % 4] - p)) for i, p in enumerate(corners)]
+    dirs += [_unit(m - center) for m in sides]
+
     play = np.zeros(frame.shape[:2], np.uint8)
     cv2.fillConvexPoly(play, corners.astype(np.int32), 255)
-    return Table(corners, np.array(pockets, np.float32), play)
+    return Table(corners, np.array(pockets, np.float32), play, np.array(dirs, np.float32))
 
 
 if __name__ == "__main__":

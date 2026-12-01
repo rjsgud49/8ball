@@ -1,17 +1,79 @@
 # 모든 튜닝값. 비율(ratio) 값은 테이블 긴 변 길이 기준이라 해상도와 무관.
+# 기본값은 samples/ 합성 이미지(sim/render.py)에 맞춰져 있음 → 실제 화면은 README 튜닝 절 참고.
 
 capture:
-  region: null        # [x, y, w, h] 물리 픽셀. null이면 첫 실행 때 드래그로 선택 후 여기 저장됨
+  region: null  # [x, y, w, h] 물리 픽셀. null이면 첫 실행 때 드래그로 선택 후 여기 저장됨
   monitor: 1          # 영역 선택에 쓸 모니터 (mss 번호, 1 = 주 모니터)
 
 table:
   # 천(cloth) 색 HSV 범위. OpenCV 기준 H 0~179, S/V 0~255. 기본값 = 파란 천
-  cloth_hsv_lower: [90, 80, 40]
+  # V 하한으로 같은 색 계열의 더 어두운 쿠션을 제외 (쿠션이 플레이 영역에 들어오면 inset_ratio 사용)
+  cloth_hsv_lower: [90, 80, 130]
   cloth_hsv_upper: [130, 255, 255]
   blur: 5                 # 가우시안 블러 커널 (홀수)
-  morph_kernel: 9         # 마스크 구멍/잡티 정리용 커널 (홀수). 공이 천에 구멍을 내므로 공보다 크게 X, close로 메움
+  morph_kernel: 9         # 마스크 구멍/잡티 정리용 커널 (홀수)
   min_area_ratio: 0.15    # 천 면적이 프레임의 이 비율보다 작으면 "테이블 없음"
   inset_ratio: 0.0        # 쿠션까지 천 색이면 >0 으로 안쪽 경계까지 줄임 (긴 변 대비)
+  refresh_frames: 10      # 화면 모드에서 테이블을 몇 프레임마다 다시 검출할지 (테이블은 거의 안 움직임)
   pocket_offset:          # + 는 바깥쪽(구멍 방향), 긴 변 대비 비율
-    corner: 0.0
-    side: 0.0
+    corner: 0.009
+    side: 0.011
+
+balls:
+  radius_ratio: [0.011, 0.014]  # 공 반지름 범위 (긴 변 대비)
+  diff_gain: 3.0          # 천과의 Lab 색차 → 8bit 이미지 배율
+  hough_dp: 1.2
+  hough_param1: 100       # Canny 상한
+  hough_param2: 14        # 누적 임계값: 낮추면 더 많이(오검출↑), 높이면 더 적게(누락↑)
+  min_dist_ratio: 1.6     # 원 중심 최소 간격 = 이 값 × 최소 반지름
+  min_diff: 25            # 원 내부 평균 색차(Lab)가 이보다 작으면 공 아님
+  pocket_reject_ratio: 1.0  # 포켓 중심에서 r × 이 값 안쪽 원은 무시 (구멍 자체)
+  edge_threshold: 0.55    # 서브픽셀 경계 = 공 안쪽 색차의 이 비율 지점. 반지름이 크게 잡히면 올림
+  sample_ratio: 0.85      # 분류에 쓰는 원 내부 반지름 비율
+  white_s_max: 60         # 흰색 판정: 채도 < 이 값 그리고 밝기 > white_v_min
+  white_v_min: 150
+  black_v_max: 55         # 검정 판정: 밝기 < 이 값
+  cue_white_ratio: 0.7    # 흰 비율 > 이 값 = 큐볼
+  eight_black_ratio: 0.45 # 검정 비율 > 이 값 = 8번
+  stripe_white_ratio: 0.27  # 흰 비율 > 이 값 = 스트라이프
+  smooth_frames: 5        # 위치 스무딩 프레임 수 (화면 모드)
+  palette:                # 번호 그룹 대표색 BGR: 1/9 노랑, 2/10 파랑, 3/11 빨강, 4/12 보라, 5/13 주황, 6/14 초록, 7/15 갈색
+    1: [0, 210, 250]
+    2: [200, 70, 20]
+    3: [30, 30, 220]
+    4: [130, 40, 110]
+    5: [0, 130, 250]
+    6: [50, 140, 30]
+    7: [30, 40, 120]
+
+planner:
+  group: any              # 내 공 그룹: solid | stripe | any(오픈 테이블). F9 로 전환. 그룹 공이 없으면 자동으로 8번
+  top_n: 3
+  max_cut_angle: 65       # 이보다 얇은 커트는 제외 (도)
+  corner_free_angle: 35   # 포켓 입구 방향과 이 각도까지는 감점 없음
+  corner_max_angle: 55    # 이 각도 넘으면 제외 (조(jaw)에 맞고 튐)
+  side_free_angle: 20     # 중간 포켓은 비스듬히 들어가기 어려움
+  side_max_angle: 60
+  w_cut: 1.0              # 점수 = w_cut*cos(커트) - w_cue_dist*큐거리/L - w_obj_dist*목적구거리/L - w_pocket*진입페널티
+  w_cue_dist: 0.3
+  w_obj_dist: 0.5
+  w_pocket: 0.5
+  full_power_distance_ratio: 3.0  # 파워 100% 로 친 공이 굴러가는 거리 (긴 변 배수). 게임마다 다름
+  power_margin: 1.5       # 포켓에 겨우 닿는 힘의 몇 배로 칠지
+  min_power: 0.1
+
+sim:                      # sim/ 물리 시뮬레이터 (단위: 렌더 픽셀)
+  decel: 400.0            # 구름 마찰 감속 px/s²
+  steps_per_sec: 480
+  ball_elasticity: 0.97   # pymunk 는 두 물체 값을 곱함 → 공-공 0.94
+  cushion_elasticity: 0.8
+  corner_mouth_ratio: 2.8 # 코너 포켓 입구: 모서리에서 쿠션이 시작되는 거리 (× r). 실제 규격 ≈ 공 2개 폭
+  side_mouth_ratio: 2.0   # 중간 포켓 입구 반폭 (× r)
+
+overlay:
+  best_color: [0, 255, 0, 230]     # RGBA 1순위 샷
+  alt_color: [0, 255, 0, 90]       # 2~3순위
+  best_width: 4
+  alt_width: 2
+  font_size: 11
+  debug_default: false             # F10 으로 토글: 공 라벨, 포켓, FPS

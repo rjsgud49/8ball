@@ -5,6 +5,7 @@ import argparse
 import ctypes
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Iterator
@@ -42,15 +43,34 @@ class FpsMeter:
 
 
 class ScreenSource:
+    """백그라운드 스레드가 계속 캡처 → read() 는 새 프레임을 받음. 캡처(~20ms)와 처리가 겹쳐서 FPS 가 오름."""
     live = True
 
     def __init__(self, region: list[int]) -> None:
+        self.region = list(region)
         x, y, w, h = region
         self.mon = {"left": x, "top": y, "width": w, "height": h}
-        self.sct = mss.mss()
+        self._frame: np.ndarray | None = None
+        self._cond = threading.Condition()
+        threading.Thread(target=self._loop, daemon=True).start()
 
-    def read(self) -> np.ndarray:
-        return cv2.cvtColor(np.asarray(self.sct.grab(self.mon)), cv2.COLOR_BGRA2BGR)
+    def _loop(self) -> None:
+        with mss.mss() as sct:  # mss 핸들은 만든 스레드에서만 사용 가능
+            while True:
+                f = cv2.cvtColor(np.asarray(sct.grab(self.mon)), cv2.COLOR_BGRA2BGR)
+                with self._cond:
+                    self._frame = f
+                    self._cond.notify_all()
+
+    def read(self, wait: bool = True) -> np.ndarray | None:
+        """새 프레임. wait=False 면 없을 때 None (Qt GUI 스레드는 막으면 안 됨: 화면 캡처가 창 응답을 기다리다 교착)."""
+        with self._cond:
+            if not wait and self._frame is None:
+                return None
+            if not self._cond.wait_for(lambda: self._frame is not None, timeout=3.0):
+                raise RuntimeError("화면 캡처가 3초간 프레임을 못 받음 (캡처 영역이 화면 밖인지 확인)")
+            f, self._frame = self._frame, None
+        return f
 
     def __iter__(self) -> Iterator[Frame]:
         while True:

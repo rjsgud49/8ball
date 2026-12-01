@@ -1,44 +1,91 @@
 # pool-vision — 8볼 당구 비전 어시스턴트 (오프라인/연습용)
 
-화면이나 스크린샷에서 8볼 테이블을 인식하고 최선의 샷을 계산해 오버레이로 그려주는 OpenCV 학습 프로젝트.
-**온라인 대전 게임에서 쓰면 이용약관 위반입니다.** 저장된 스크린샷, 녹화본, 직접 만든 시뮬레이터로만 테스트하세요.
+화면이나 스크린샷에서 8볼 테이블을 인식해 공 위치/번호를 찾고, 넣을 수 있는 최선의 샷(목적구 → 포켓)을 계산해
+투명 오버레이로 경로를 그려주는 OpenCV 학습 프로젝트.
 
-진행 상황: **1단계 (capture + table + debug_view)** 완료.
+> **온라인 대전 게임에서 쓰면 이용약관 위반입니다.** 저장된 스크린샷, 녹화본, 포함된 시뮬레이터로만 테스트하세요.
 
-## 설치
+## 설치 (Windows 11, Python 3.11+)
 ```powershell
 python -m venv .venv; .venv\Scripts\activate
 pip install -r requirements.txt
 ```
-> `opencv-python-headless`가 같이 깔려 있으면 `cv2.imshow` 창이 안 뜹니다 (`The function is not implemented`).
-> 이럴 땐 `pip uninstall -y opencv-python-headless opencv-python; pip install opencv-python`.
+> `opencv-python-headless`가 같이 깔려 있으면 cv2 창이 안 뜹니다 (`The function is not implemented`).
+> `pip uninstall -y opencv-python-headless opencv-python; pip install opencv-python`
+> 창 없이도 `--save out --no-gui` 로 결과 이미지를 저장해서 볼 수 있습니다.
 
-## 실행 (1단계)
-`samples/`에 테이블 스크린샷(png/jpg)을 넣고:
+## 바로 해보기
 ```powershell
-python src/debug_view.py                      # samples/ 하나씩 보기: 아무 키 = 다음, m = 천 마스크, q/Esc = 종료
-python src/debug_view.py --save out --no-gui  # 창 없이 out/*_debug.png 로 저장
-python src/debug_view.py --source screen      # 실시간 화면 (첫 실행 때 영역을 드래그해서 선택, config에 저장)
-python src/capture.py --source screen --reselect  # 캡처 영역 다시 선택
-python src/table.py                           # 포켓 좌표만 출력
-python -m pytest                              # 합성 이미지 단위 테스트
-```
-확인할 것: 초록 사각형이 쿠션 안쪽 경계에 맞는지, 빨간 원 0~5가 포켓 구멍 중심에 있는지.
+python -m pytest                              # 단위/회귀 테스트 (기하, planner, 검출 정확도, 물리)
 
-## 튜닝 (`config.yaml`)
+# 1) 샘플 이미지로 검출 + 샷 계산
+python src/main.py --source samples/          # cv2 창: 아무 키 = 다음, m = 천 마스크, l = 라벨, g = 그룹 전환, q = 종료
+python src/main.py --source samples/ --save out --no-gui   # out/*_debug.png 로 저장
+
+# 2) 실시간 오버레이 (게임 대신 테스트용 테이블 창 사용)
+python sim/viewer.py --set-region             # 테이블 창 표시 + 그 위치를 config 캡처 영역으로 저장 (←/→ 샘플 넘기기)
+python sim/viewer.py --set-region --play      #   또는: 1순위 샷을 계속 자동으로 치는 시뮬레이터 화면
+python src/main.py                            # 다른 터미널에서: 오버레이 실행
+
+# 3) 정확도 / 성공률 측정
+python sim/evaluate.py vision                 # samples/*.json 정답 대비 검출·분류 정확도
+python sim/evaluate.py shots --n 200          # 무작위 배치 → 비전 → planner → 물리 시뮬로 1순위 샷 성공률
+python sim/evaluate.py shots --n 200 --truth  # 비전 대신 정답 좌표 (planner+물리만)
+python sim/physics.py [seed]                  # 샷 하나 시뮬 → out/sim_0_plan.png, sim_1_result.png
+python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미지 + 정답 json)
+```
+오버레이 단축키(전역): **F8** 표시 on/off · **F9** 내 그룹 solid → stripe → any · **F10** 디버그(공 라벨/포켓/FPS) · **Esc** 종료
+
+실제 화면에서 쓸 땐 `python src/main.py --reselect` 로 테이블 영역을 드래그해서 지정 (config 에 저장됨, cv2 GUI 필요).
+영역을 `config.yaml` 의 `capture.region: [x, y, w, h]` (물리 픽셀) 에 직접 적어도 됩니다.
+
+## 측정 결과 (합성 샘플, 이 PC)
+| 항목 | 값 |
+|---|---|
+| 공 검출 recall / precision | 100% / 100% (samples 10장, 추가 40장) |
+| 번호 / solid·stripe 분류 | 100% / 100% |
+| 공 중심 오차 | 평균 0.15px (서브픽셀 보정 후) |
+| 1순위 샷 성공률 (물리 시뮬, 비전 포함) | 약 94% (정답 좌표 사용 시 97%) |
+| 처리 시간 | 프레임당 25~30ms, 화면 모드 23~28fps (1280×720) |
+
+합성 이미지 기준이라 실제 게임 화면에선 아래 튜닝이 필요합니다.
+
+## 튜닝 (`config.yaml`, 모든 값이 여기 있음)
+순서대로: 테이블 → 공 검출 → 분류 → 샷.
+
 | 증상 | 조정 |
 |---|---|
-| NO TABLE / 사각형이 엉뚱함 | `m` 키로 마스크 확인 → 천이 흰색으로 꽉 차도록 `cloth_hsv_lower/upper` 조정 (초록 천이면 H 약 40~85) |
-| 마스크에 구멍/잡티 | `morph_kernel` 키우기 |
-| 사각형이 쿠션 위까지 잡힘 | `inset_ratio` 를 0.01~0.03 정도로 |
-| 포켓 원이 구멍 중심보다 안쪽 | `pocket_offset.corner` / `side` 를 + 로 (긴 변 대비 비율, 0.01 ≈ 1%) |
-| 메뉴 화면에서 오검출 | `min_area_ratio` 키우기 |
+| NO TABLE / 사각형이 엉뚱함 | `m` 키로 마스크 확인 → 천만 흰색이 되도록 `table.cloth_hsv_lower/upper` (초록 천이면 H 약 40~85) |
+| 사각형이 쿠션 바깥까지 잡힘 | `cloth_hsv_lower` 의 V(밝기) 하한을 올려 어두운 쿠션 제외, 안 되면 `inset_ratio` 0.01~0.03 |
+| 포켓 원이 구멍 중심에서 벗어남 | `pocket_offset.corner/side` (긴 변 대비, + = 바깥) |
+| 공을 못 찾음 | `balls.radius_ratio` 범위가 실제 공 크기를 포함하는지 (디버그 이미지에서 공 반지름 ÷ 테이블 긴 변), `hough_param2` 낮추기 |
+| 공 아닌 것을 공으로 | `hough_param2` 올리기, `min_diff` 올리기 |
+| solid/stripe 가 뒤바뀜 | `stripe_white_ratio` (solid 는 보통 0.2 이하, stripe 0.3 이상) |
+| 번호가 틀림 | `balls.palette` 를 게임 공 색(BGR)으로 |
+| 큐볼/8번 오인 | `cue_white_ratio`, `eight_black_ratio`, `white_*`, `black_v_max` |
+| 샷 선택이 마음에 안 듦 | `planner.w_*` 가중치, `max_cut_angle`, 포켓 진입각 `*_free_angle / *_max_angle` |
+| 추천 파워가 안 맞음 | `planner.full_power_distance_ratio` (파워 100% 로 굴러가는 거리 ÷ 긴 변), `power_margin` |
 
 ## 구조
 ```
 src/config.py      config.yaml 로드
-src/capture.py     mss 화면 캡처 / samples 파일 공급, FPS, 영역 선택 (DPI aware)
-src/table.py       천 HSV 마스크 → 볼록 껍질 → 가장 긴 변 4개 교점 = 코너 → 포켓 6개
-src/debug_view.py  검출 결과 시각화
-tests/             pytest
+src/capture.py     mss 화면 캡처(백그라운드 스레드) / 파일 공급, FPS, 영역 선택, DPI 인식
+src/table.py       천 HSV 마스크 → 볼록 껍질 → 가장 긴 변 4개 교점 = 코너 → 포켓 6개 + 입구 방향
+src/balls.py       천과의 Lab 색차 이미지 → HoughCircles → 서브픽셀 원 맞춤 → 흰/검정 비율 + 색상각으로 분류, 스무딩
+src/geometry.py    고스트볼, 커트각, 경로 충돌, 포켓 진입각 (순수 함수)
+src/planner.py     (목적구 × 포켓) 후보 → 제외 조건 → 점수 → 상위 3개 + 파워
+src/pipeline.py    프레임 1장: table → balls → planner
+src/overlay.py     PyQt6 투명/클릭 통과/항상 위 오버레이, 전역 단축키
+src/debug_view.py  cv2 시각화 (파일 모드)
+src/main.py        실행 진입점 (--source screen | 폴더)
+sim/render.py      탑뷰 테이블 렌더러 (정답 좌표가 있는 이미지)
+sim/physics.py     pymunk 물리: 탄성 충돌, 쿠션, 구름 감속, 포켓
+sim/viewer.py      게임 대신 오버레이를 시험할 테이블 창
+sim/evaluate.py    검출 정확도 / 샷 성공률 측정
 ```
+
+## 알려진 한계
+- 오버레이는 항상 화면 캡처에서 제외됩니다 (Windows 10 2004+). 제외하지 않으면 같은 프로세스의 GDI 캡처가 오버레이 갱신과 엉켜 멈추는 것을 확인했습니다. 그래서 녹화 프로그램에도 오버레이가 안 보입니다.
+- 배율이 서로 다른 모니터에 걸친 캡처 영역은 오버레이 위치가 어긋날 수 있습니다 (주 모니터 배율 기준).
+- 물리 시뮬은 스핀/스로우/공 마찰이 없는 이상화 모델입니다. 성공률은 기하 계산 검증용이지 실제 게임 확률이 아닙니다.
+- YOLO(6단계)는 하지 않았습니다. `balls.detect_balls(frame, table, cfg) -> list[Ball]` 와 같은 시그니처로 교체하면 됩니다.

@@ -14,13 +14,21 @@ def synthetic(w=1280, h=720):
     return img
 
 
+def no_offset_cfg():
+    cfg = load_config()
+    cfg["table"]["pocket_offset"] = {"corner": 0.0, "side": 0.0}
+    return cfg
+
+
 def test_detects_rect_and_pockets():
-    t = detect_table(synthetic(), load_config())
+    t = detect_table(synthetic(), no_offset_cfg())
     assert t is not None
     expect = np.array([(140, 120), (1140, 120), (1140, 620), (140, 620), (640, 120), (640, 620)])
     assert np.abs(t.pockets - expect).max() < 15
     assert abs(t.long_side - 1000) < 15
     assert t.mask[300, 500] == 255 and t.mask[50, 50] == 0
+    assert np.allclose(t.pocket_dirs[0], [-0.7071, -0.7071], atol=0.01)  # 코너 = 대각선 바깥
+    assert np.allclose(t.pocket_dirs[4], [0, -1], atol=0.01)            # 위 중간 = 위쪽
 
 
 def test_no_table_on_menu_screen():
