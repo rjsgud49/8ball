@@ -20,6 +20,11 @@ table:
     side: 0.011
 
 balls:
+  detector: hough         # hough(2단계) | yolo(6단계, yolo_model 필요)
+  yolo_model: models/balls.onnx
+  yolo_conf: 0.25         # YOLO 신뢰도 하한
+  yolo_iou: 0.5           # NMS IoU
+  yolo_margin_ratio: 0.03 # YOLO 입력용 테이블 크롭 여백 (긴 변 대비). 학습 데이터와 같아야 함
   radius_ratio: [0.011, 0.014]  # 공 반지름 범위 (긴 변 대비)
   diff_gain: 3.0          # 천과의 Lab 색차 → 8bit 이미지 배율
   hough_dp: 1.2
@@ -77,3 +82,13 @@ overlay:
   alt_width: 2
   font_size: 11
   debug_default: false             # F10 으로 토글: 공 라벨, 포켓, FPS
+
+yolo:                     # 6단계 학습 (yolo/make_dataset.py, yolo/train.py)
+  n_images: 400           # 합성 이미지 수 (--images 로 내 스크린샷 추가 가능)
+  rack_ratio: 0.15        # 그중 랙(붙어 있는 공) 비율
+  val_ratio: 0.15
+  imgsz: 640              # 학습 입력 크기 (테이블 크롭 기준)
+  export_hw: [320, 640]   # ONNX 입력 (높이, 너비): 2:1 테이블 크롭에 맞춘 직사각형, 32 배수
+  epochs: 25
+  batch: 16
+  weights: yolov8n.pt     # 사전학습 가중치 (처음 실행 시 ultralytics 가 자동 다운로드)

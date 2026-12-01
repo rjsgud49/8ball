@@ -97,19 +97,54 @@ def classify(frame: np.ndarray, x: float, y: float, r: float, cfg: dict) -> tupl
     return kind, g + 8 if kind == "stripe" else g, float(np.clip(1 - dist.min() / 40, 0, 1)), w
 
 
-def detect_balls(frame: np.ndarray, table: Table, cfg: dict) -> list[Ball]:
-    b = cfg["balls"]
-    L = table.long_side
-    rmin, rmax = (v * L for v in b["radius_ratio"])
+def kind_of(number: int) -> str:
+    return "cue" if number == 0 else "eight" if number == 8 else "solid" if number < 8 else "stripe"
+
+
+def _cloth_diff(frame: np.ndarray, table: Table, b: dict) -> tuple[int, int, np.ndarray, np.ndarray]:
+    """테이블 bounding rect 안의 천 색과의 색차 이미지 (가중 L1, uint8).
+    파란 천 위 파란 공(2번)처럼 밝기 차가 없어도 경계가 생김. 반환: (x0, y0, 플레이영역 mask, diff)"""
     x, y, w, h = cv2.boundingRect(table.mask)
     crop, mask = frame[y:y + h, x:x + w], table.mask[y:y + h, x:x + w] > 0
     lab = cv2.cvtColor(crop, cv2.COLOR_BGR2Lab)  # 8bit: L×2.55, a/b +128
     cloth = np.median(lab[::4, ::4][mask[::4, ::4]], axis=0)
-    # 천 색과의 색차 이미지 (가중 L1): 파란 천 위 파란 공(2번)처럼 밝기 차가 없어도 경계가 생김
     diff = cv2.transform(cv2.absdiff(lab, (*map(float, cloth), 0.0)), np.array([[0.4, 1.0, 1.0]]))
     diff = cv2.convertScaleAbs(diff, alpha=b["diff_gain"])
     diff[~mask] = 0
-    diff = cv2.GaussianBlur(diff, (5, 5), 0)
+    return x, y, mask, cv2.GaussianBlur(diff, (5, 5), 0)
+
+
+def detect_balls(frame: np.ndarray, table: Table, cfg: dict) -> list[Ball]:
+    """config balls.detector 로 Hough(2단계) / YOLO(6단계) 선택. 출력 형식은 동일."""
+    if cfg["balls"]["detector"] == "yolo":
+        return _detect_yolo(frame, table, cfg)
+    return _detect_hough(frame, table, cfg)
+
+
+def _detect_yolo(frame: np.ndarray, table: Table, cfg: dict) -> list[Ball]:
+    from yolo import yolo_detect
+
+    b = cfg["balls"]
+    x, y, mask, diff = _cloth_diff(frame, table, b)
+    diff_f = diff.astype(np.float32)
+    out: list[Ball] = []
+    for cx, cy, r, num, conf in yolo_detect(frame, table, cfg):
+        lx, ly = cx - x, cy - y
+        if not (0 <= int(ly) < mask.shape[0] and 0 <= int(lx) < mask.shape[1]) or not mask[int(ly), int(lx)]:
+            continue
+        if np.linalg.norm(table.pockets - (cx, cy), axis=1).min() < b["pocket_reject_ratio"] * r:
+            continue
+        lx, ly, r = _refine(diff_f, lx, ly, r, b["edge_threshold"])  # 박스 중심도 서브픽셀 보정
+        out.append(Ball(float(lx + x), float(ly + y), float(r), kind_of(num), num, conf))
+    return out
+
+
+def _detect_hough(frame: np.ndarray, table: Table, cfg: dict) -> list[Ball]:
+    b = cfg["balls"]
+    L = table.long_side
+    rmin, rmax = (v * L for v in b["radius_ratio"])
+    x, y, mask, diff = _cloth_diff(frame, table, b)
+    h, w = mask.shape
     circles = cv2.HoughCircles(diff, cv2.HOUGH_GRADIENT, dp=b["hough_dp"], minDist=b["min_dist_ratio"] * rmin,
                                param1=b["hough_param1"], param2=b["hough_param2"],
                                minRadius=int(rmin), maxRadius=int(np.ceil(rmax)))

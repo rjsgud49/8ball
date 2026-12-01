@@ -2,3 +2,8 @@ __pycache__/
 .venv/
 .pytest_cache/
 out/
+yolo/data/
+yolo/runs/
+*.pt
+yolo/train.log
+yolo/train_resume.log

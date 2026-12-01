@@ -2,6 +2,7 @@
   python sim/evaluate.py vision            # samples/*.json 정답 대비 공 검출/분류 정확도
   python sim/evaluate.py shots --n 200     # 무작위 배치 → 비전 → planner → 물리 시뮬로 1순위 샷 성공률
   python sim/evaluate.py shots --truth     # 비전 대신 정답 좌표 사용 (planner/물리만 평가)
+  --detector hough|yolo                     # 공 검출기 선택 (기본: config)
 """
 from __future__ import annotations
 
@@ -107,8 +108,11 @@ if __name__ == "__main__":
     ap.add_argument("--samples", default=str(ROOT / "samples"))
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--truth", action="store_true")
+    ap.add_argument("--detector", choices=["hough", "yolo"])
     args = ap.parse_args()
     cfg = load_config()
+    if args.detector:
+        cfg["balls"]["detector"] = args.detector
     if args.mode == "vision":
         print({k: round(v, 3) for k, v in vision(Path(args.samples), cfg).items()})
     else:

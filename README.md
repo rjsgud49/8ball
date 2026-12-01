@@ -39,6 +39,29 @@ python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미�
 실제 화면에서 쓸 땐 `python src/main.py --reselect` 로 테이블 영역을 드래그해서 지정 (config 에 저장됨, cv2 GUI 필요).
 영역을 `config.yaml` 의 `capture.region: [x, y, w, h]` (물리 픽셀) 에 직접 적어도 됩니다.
 
+## YOLO 검출기 (6단계, 선택)
+Hough(2단계) 결과로 자동 라벨링 → YOLOv8n 학습 → ONNX → `balls.py` 에서 같은 인터페이스로 사용.
+```powershell
+python yolo/make_dataset.py                    # 합성 이미지 400장 + Hough 자동 라벨 → yolo/data/ (테이블 영역만 크롭)
+python yolo/make_dataset.py --images shots/    # 내 스크린샷도 자동 라벨링해서 추가 (Hough 가 잘 맞는지 먼저 확인)
+python yolo/train.py                           # 학습 + ONNX 변환 → models/balls.onnx (CUDA 있으면 GPU)
+python sim/evaluate.py vision --detector yolo  # Hough 와 같은 기준으로 비교
+```
+`config.yaml` 의 `balls.detector: yolo` 로 바꾸면 main/debug_view/evaluate 전부 YOLO 사용.
+클래스 = 공 번호 0~15 라서 분류까지 모델이 함. 위치는 YOLO 박스 중심에 Hough 와 같은 서브픽셀 보정을 적용.
+
+| 합성 40장 기준 | Hough (기본) | YOLOv8n (25 epoch, CPU 학습 약 1시간) |
+|---|---|---|
+| recall / precision | 99% / 100% | 97% / 100% |
+| 번호 / solid·stripe | 100% / 100% | 95% / 97% |
+| 처리 시간 (프레임당) | ~20ms | ~27ms |
+| 1순위 샷 성공률 (시뮬 200회) | 94% | 95% |
+
+YOLO 가 놓치는 공은 거의 전부 랙(공끼리 붙은 배치)입니다. 합성 화면에선 Hough 가 더 정확하고 빨라서 기본값은 Hough.
+YOLO 는 실제 게임처럼 조명/그림자/공 모양이 복잡해 Hough 가 흔들리는 화면에서 쓸 대안이고,
+그 경우 `--images` 로 실제 스크린샷을 넣고 라벨을 확인한 뒤 다시 학습하세요 (`yolo.rack_ratio`, `epochs` 를 늘리면 랙 성능도 오름).
+중단된 학습은 `python yolo/train.py --resume` 으로 이어서 할 수 있습니다.
+
 ## 측정 결과 (합성 샘플, 이 PC)
 | 항목 | 값 |
 |---|---|
@@ -82,10 +105,12 @@ sim/render.py      탑뷰 테이블 렌더러 (정답 좌표가 있는 이미지
 sim/physics.py     pymunk 물리: 탄성 충돌, 쿠션, 구름 감속, 포켓
 sim/viewer.py      게임 대신 오버레이를 시험할 테이블 창
 sim/evaluate.py    검출 정확도 / 샷 성공률 측정
+src/yolo.py        YOLOv8 ONNX 추론 (테이블 크롭 → 박스 → NMS)
+yolo/              데이터셋 자동 생성 / 학습 / ONNX 변환
 ```
 
 ## 알려진 한계
 - 오버레이는 항상 화면 캡처에서 제외됩니다 (Windows 10 2004+). 제외하지 않으면 같은 프로세스의 GDI 캡처가 오버레이 갱신과 엉켜 멈추는 것을 확인했습니다. 그래서 녹화 프로그램에도 오버레이가 안 보입니다.
 - 배율이 서로 다른 모니터에 걸친 캡처 영역은 오버레이 위치가 어긋날 수 있습니다 (주 모니터 배율 기준).
 - 물리 시뮬은 스핀/스로우/공 마찰이 없는 이상화 모델입니다. 성공률은 기하 계산 검증용이지 실제 게임 확률이 아닙니다.
-- YOLO(6단계)는 하지 않았습니다. `balls.detect_balls(frame, table, cfg) -> list[Ball]` 와 같은 시그니처로 교체하면 됩니다.
+- YOLO 라벨은 Hough 결과라서 Hough 가 틀리는 화면에선 YOLO 도 그 오류를 배웁니다. 실제 게임용으로 쓰려면 라벨을 눈으로 확인/수정하세요.
