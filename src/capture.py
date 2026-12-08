@@ -108,6 +108,42 @@ def select_region(monitor: int = 1) -> list[int]:
     return [int(x + mon["left"]), int(y + mon["top"]), int(w), int(h)]
 
 
+def find_cloth(img: np.ndarray, cfg: dict) -> tuple[list[int], list[int], list[int]] | None:
+    """화면에서 테이블 천 찾기 → (프레임 기준 [x,y,w,h], hsv_lower, hsv_upper). config 색 먼저, 안 되면 가장 많은 채도 높은 색상."""
+    from table import cloth_mask
+
+    t = cfg["table"]
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    vivid = (hsv[..., 1] > 80) & (hsv[..., 2] > 60)
+    cands = [(list(t["cloth_hsv_lower"]), list(t["cloth_hsv_upper"]))]
+    hist = np.bincount(hsv[..., 0][vivid], minlength=180) if vivid.any() else np.zeros(180, int)
+    for _ in range(4):  # 많은 색상 순으로 몇 개 시도 (1등은 보통 웹페이지 배경)
+        h = int(np.argmax(hist))
+        if hist[h] < 0.01 * vivid.size:
+            break
+        hist[max(h - 15, 0):h + 16] = 0
+        # shortcut: 색상환 0/179 경계(빨간 천)는 안 다룸, 빨간 천이 나오면 hue wrap 처리 추가
+        band = vivid & (np.abs(hsv[..., 0].astype(int) - h) <= 12)
+        v_lo = max(60, int(np.median(hsv[..., 2][band]) * 0.75))  # 같은 색의 더 어두운 쿠션 제외
+        cands.append(([max(h - 12, 0), 80, v_lo], [min(h + 12, 179), 255, 255]))
+    H, W = img.shape[:2]
+    for lo, hi in cands:
+        mask = cloth_mask(img, {"table": {**t, "cloth_hsv_lower": lo, "cloth_hsv_upper": hi}})
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        for i in sorted(range(1, len(stats)), key=lambda i: -stats[i][4])[:3]:
+            x, y, w, h, area = stats[i]
+            if area < 0.03 * mask.size:
+                break
+            touches_edge = x <= 1 or y <= 1 or x + w >= W - 1 or y + h >= H - 1  # 배경/바탕화면, 테이블은 화면 안쪽
+            if not touches_edge and area >= 0.6 * w * h:  # 사각형으로 꽉 찬 덩어리만
+                # 천 픽셀로 범위를 좁힘: 웹 게임 배경이 천과 색상 차 10 정도라 넓은 범위면 배경까지 붙음
+                mh, ms, mv = np.median(hsv[labels == i], axis=0)
+                lo = [int(max(mh - 6, 0)), int(ms * 0.6), int(mv * 0.75)]
+                hi = [int(min(mh + 6, 179)), 255, int(min(mv * 1.2, 255))]  # 위쪽 V 제한 = 더 밝은 쿠션 제외
+                return [int(x), int(y), int(w), int(h)], lo, hi
+    return None
+
+
 def save_region(region: list[int], path: Path = CONFIG_PATH) -> None:
     # yaml.dump 하면 주석이 날아가므로 region 줄만 교체
     text = path.read_text(encoding="utf-8")
@@ -121,11 +157,17 @@ def open_source(spec: str, cfg: dict) -> ScreenSource | FileSource:
     if spec != "screen":
         return FileSource(spec)
     region = cfg["capture"]["region"]
-    if not region:
+    if not region:  # null = 모니터 전체를 캡처하고 테이블은 매 프레임 루프에서 자동으로 찾음 (창 이동도 따라감)
+        with mss.mss() as sct:
+            mon = sct.monitors[cfg["capture"]["monitor"]]
+        region = [mon["left"], mon["top"], mon["width"], mon["height"]]
+        cfg["capture"]["auto"] = True
+        cfg["table"]["min_area_ratio"] = min(cfg["table"]["min_area_ratio"], 0.03)  # 전체 화면 중 테이블은 작음
+    elif region == "drag":  # --reselect: 손으로 지정 후 config 에 고정
         region = select_region(cfg["capture"]["monitor"])
         save_region(region)
         cfg["capture"]["region"] = region
-        print(f"캡처 영역 저장: {region}")
+        print(f"캡처 영역 저장: {region}  (자동으로 되돌리려면 config 의 region 을 null 로)")
     return ScreenSource(region)
 
 
@@ -138,7 +180,7 @@ if __name__ == "__main__":
     args = ap.parse_args()
     cfg = load_config()
     if args.reselect:
-        cfg["capture"]["region"] = None
+        cfg["capture"]["region"] = "drag"
     src, fps = open_source(args.source, cfg), FpsMeter()
     for name, frame in src:
         cv2.putText(frame, f"{name} {frame.shape[1]}x{frame.shape[0]} {fps.tick():.0f}fps",

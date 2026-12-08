@@ -25,7 +25,7 @@ balls:
   yolo_conf: 0.25         # YOLO 신뢰도 하한
   yolo_iou: 0.5           # NMS IoU
   yolo_margin_ratio: 0.03 # YOLO 입력용 테이블 크롭 여백 (긴 변 대비). 학습 데이터와 같아야 함
-  radius_ratio: [0.011, 0.014]  # 공 반지름 범위 (긴 변 대비)
+  radius_ratio: [0.011, 0.021]  # 공 반지름 범위 (긴 변 대비). 합성 샘플 ~0.012, bloob.io 8볼 ~0.018
   diff_gain: 3.0          # 천과의 Lab 색차 → 8bit 이미지 배율
   hough_dp: 1.2
   hough_param1: 100       # Canny 상한
@@ -41,6 +41,7 @@ balls:
   cue_white_ratio: 0.7    # 흰 비율 > 이 값 = 큐볼
   eight_black_ratio: 0.45 # 검정 비율 > 이 값 = 8번
   stripe_white_ratio: 0.27  # 흰 비율 > 이 값 = 스트라이프
+  stripe_rim_ratio: 0.22  # 또는 테두리 띠(0.7r~r) 흰 비율 > 이 값 = 스트라이프 (띠가 정면이라 캡이 테두리에만 보일 때)
   smooth_frames: 5        # 위치 스무딩 프레임 수 (화면 모드)
   palette:                # 번호 그룹 대표색 BGR: 1/9 노랑, 2/10 파랑, 3/11 빨강, 4/12 보라, 5/13 주황, 6/14 초록, 7/15 갈색
     1: [0, 210, 250]
@@ -59,13 +60,38 @@ planner:
   corner_max_angle: 55    # 이 각도 넘으면 제외 (조(jaw)에 맞고 튐)
   side_free_angle: 20     # 중간 포켓은 비스듬히 들어가기 어려움
   side_max_angle: 60
+  corner_jaw_ratio: 3.0   # 코너에서 쿠션이 시작되는 거리 = 포켓 모서리(조) 위치 (× 공 반지름). bloob.io 실측 ≈ 3.0
+  side_jaw_ratio: 2.1    # 중간 포켓 입구 반폭 (× 공 반지름). 공 두께가 쿠션/조에 걸리는 샷은 제외
   w_cut: 1.0              # 점수 = w_cut*cos(커트) - w_cue_dist*큐거리/L - w_obj_dist*목적구거리/L - w_pocket*진입페널티
   w_cue_dist: 0.3
   w_obj_dist: 0.5
   w_pocket: 0.5
+  bank_shots: true        # 쿠션 맞히는 뱅크샷도 후보로 (반사선 = 쿠션에서 공 반지름만큼 안쪽)
+  max_banks: 2            # 쿠션 최대 몇 번까지 (1 또는 2)
+  w_bank: 0.35            # 뱅크샷 감점 (직접 넣는 샷이 있으면 그쪽 우선)
+  bank_speed_keep: 0.8    # 쿠션 맞고 남는 속도 비율 (파워 계산용)
   full_power_distance_ratio: 3.0  # 파워 100% 로 친 공이 굴러가는 거리 (긴 변 배수). 게임마다 다름
   power_margin: 1.5       # 포켓에 겨우 닿는 힘의 몇 배로 칠지
   min_power: 0.1
+
+hud:                      # 테이블 위 공 아이콘 줄에서 내 그룹 자동 인식 (src/hud.py). bloob.io 배치 기준
+  auto_group: true        # 아이콘이 보이면 내 그룹(solid/stripe)을 자동으로 설정. 패널/F9 로 바꾸면 HUD 가 바뀔 때까지 유지
+  my_side: left           # 내 아바타 쪽
+  band: [0.3, 0.06]       # 아이콘을 찾을 띠: 테이블 위쪽 가장자리에서 긴 변 × [먼 쪽, 가까운 쪽] 만큼 위
+
+learn:                    # 사용자가 치는 샷을 지켜보고 학습 (src/shotlog.py). 화면 모드에서만
+  enabled: true
+  log_path: out/shot_log.jsonl   # 샷마다 한 줄: 치기 전/후 공, 그때 1순위 추천, 결과
+  stable_frames: 8        # 공 위치가 이 프레임 수 동안 그대로면 "멈춤" (샷 시작/끝 판단)
+  min_samples: 3          # 카테고리(포켓 종류×뱅크×커트 15°)별 이만큼 쌓이면 점수에 반영
+  w_learned: 0.6          # 점수 += w_learned × (실제 성공률 - 0.5)
+
+search:                   # 스핀 시뮬로 파워/당점/큐볼 위치까지 고르기 (sim/search.py, sim/spin.py). 별도 프로세스에서 실행
+  enabled: true
+  top_shots: 3            # planner 상위 몇 개 샷을 시뮬할지 (샷당 파워 3 × 당점 3 = 9회)
+  w_options: 0.1          # 큐볼 자리 평가: 다음에 노릴 수 있는 공 1개당 가산점 (런아웃 유리)
+
+spin: {}                  # sim/spin.py Params 덮어쓰기 (mu_slide, mu_roll, e_cushion, v_max ...). 비우면 실제 당구 표준값
 
 sim:                      # sim/ 물리 시뮬레이터 (단위: 렌더 픽셀)
   decel: 400.0            # 구름 마찰 감속 px/s²
@@ -80,6 +106,7 @@ overlay:
   alt_color: [0, 255, 0, 90]       # 2~3순위
   best_width: 4
   alt_width: 2
+  band_alpha: 45                   # 1순위 샷 경로에 깔리는 공 지름 폭 띠의 투명도 (0 = 끔)
   font_size: 11
   debug_default: false             # F10 으로 토글: 공 라벨, 포켓, FPS
 

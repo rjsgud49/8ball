@@ -34,10 +34,23 @@ python sim/evaluate.py shots --n 200 --truth  # 비전 대신 정답 좌표 (pla
 python sim/physics.py [seed]                  # 샷 하나 시뮬 → out/sim_0_plan.png, sim_1_result.png
 python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미지 + 정답 json)
 ```
+실행하면 컨트롤 패널 창이 같이 뜸: 상태(테이블/공 수/FPS), 추천 샷, 내 공 그룹, 오버레이/디버그/뱅크샷/공 굵기 띠 켜기, 테이블 다시 찾기. 창을 닫으면 종료.
 오버레이 단축키(전역): **F8** 표시 on/off · **F9** 내 그룹 solid → stripe → any · **F10** 디버그(공 라벨/포켓/FPS) · **Esc** 종료
 
-실제 화면에서 쓸 땐 `python src/main.py --reselect` 로 테이블 영역을 드래그해서 지정 (config 에 저장됨, cv2 GUI 필요).
-영역을 `config.yaml` 의 `capture.region: [x, y, w, h]` (물리 픽셀) 에 직접 적어도 됩니다.
+실제 화면: `python src/main.py` 만 실행 (`capture.region: null`). 모니터 전체를 캡처하고 전체 화면 오버레이를 띄움.
+테이블은 루프에서 계속 찾음: config 천 색 → 안 보이면 화면에서 가장 많은 선명한 색상의 큰 사각형을 천으로 보고 색을 자동 설정.
+게임을 나중에 켜거나 창을 옮겨도 따라감. 엉뚱한 곳을 잡으면 `--reselect` 로 영역을 드래그해서 고정 (`region` 을 `null` 로 되돌리면 다시 자동).
+
+## 학습 / 스핀 시뮬레이터
+- **내 샷 학습** (`src/shotlog.py`): 오버레이를 켜고 치면 샷마다 `out/shot_log.jsonl` 에 기록 (치기 전/후 공, 1순위 추천, 결과).
+  HUD 의 주황 테두리로 내 차례만, 추천대로 친 샷만 모아 (포켓 종류 × 뱅크 × 커트 15°) 별 성공률을 planner 점수에 반영. `python src/shotlog.py` 로 통계.
+- **내 그룹 자동 인식** (`src/hud.py`): 테이블 위 공 아이콘 줄(bloob.io)에서 내 쪽 남은 공이 솔리드인지 스트라이프인지.
+- **스핀 물리** (`sim/spin.py`): 미끄럼→구름, 밀어/끌어/옆회전, 스로우, 쿠션 반발·마찰, 포켓 모서리(조). 화면 픽셀 좌표 그대로, 실제 공 규격으로 스케일.
+  `tests/test_spin_reference.py` 가 교과서 공식과 비교: 미끄럼 거리·시간, 구름 정지 거리, 자연 구름 당점(2/5 r), 정면 충돌 속도 전달, 30° 규칙(이상 조건에서 오차 0.3° 이내), 쿠션 반발 속도비.
+- **시뮬 추천** (`sim/search.py`): 공이 멈추면 별도 프로세스에서 상위 샷 × 파워 3 × 당점 3 을 시뮬 → 들어가고 다음 샷이 가장 쉬운 조합을
+  오버레이에 하늘색 점선(큐볼이 멈출 자리 + 당점/파워)으로. 3~8초 걸림.
+- **자가 학습** (`sim/selfplay.py`): 무작위 배치에서 실수 섞어 연속으로 쳐서 런아웃 길이로 planner 설정을 좌표 탐색.
+  `python sim/selfplay.py --tune --apply` (검증 배치에서 나아질 때만 config.yaml 반영).
 
 ## YOLO 검출기 (6단계, 선택)
 Hough(2단계) 결과로 자동 라벨링 → YOLOv8n 학습 → ONNX → `balls.py` 에서 같은 인터페이스로 사용.
@@ -51,7 +64,7 @@ python sim/evaluate.py vision --detector yolo  # Hough 와 같은 기준으로 �
 클래스 = 공 번호 0~15 라서 분류까지 모델이 함. 위치는 YOLO 박스 중심에 Hough 와 같은 서브픽셀 보정을 적용.
 
 | 합성 40장 기준 | Hough (기본) | YOLOv8n (25 epoch, CPU 학습 약 1시간) |
-|---|---|---|
+|---|---|---|8
 | recall / precision | 99% / 100% | 97% / 100% |
 | 번호 / solid·stripe | 100% / 100% | 95% / 97% |
 | 처리 시간 (프레임당) | ~20ms | ~27ms |

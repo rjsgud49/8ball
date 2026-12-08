@@ -93,7 +93,7 @@ def shots(n: int, truth_mode: bool, cfg: dict, seed: int = 1000) -> dict:
             stats["no_shot"] += 1
             continue
         s = top[0]
-        ok = simulate_shot(specs, lay, s.cue_path[1] - s.cue_path[0], s.power, s.number, s.obj_path[1], cfg)
+        ok = simulate_shot(specs, lay, s.cue_path[1] - s.cue_path[0], s.power, s.number, s.obj_path[-1], cfg)
         stats["tried"] += 1
         stats["ok"] += ok
         b = max(x for x in bins[:-1] if s.cut >= x)

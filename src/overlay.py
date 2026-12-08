@@ -4,6 +4,8 @@ from __future__ import annotations
 import ctypes
 import sys
 
+import numpy as np
+
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import QWidget
@@ -47,6 +49,7 @@ class Overlay(QWidget):
         self.balls: list[Ball] = []
         self.shots: list[Shot] = []
         self.status = ""
+        self.advice: dict | None = None  # 스핀 시뮬 추천 (sim/search.py): 큐볼이 멈출 자리 표시
         self.enabled, self.debug = True, self.cfg["debug_default"]
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                             | Qt.WindowType.Tool | Qt.WindowType.WindowTransparentForInput)
@@ -86,14 +89,34 @@ class Overlay(QWidget):
         for rank, s in reversed(list(enumerate(self.shots))):
             first = rank == 0
             col = QColor(*c["best_color"]) if first else QColor(*c["alt_color"])
-            p.setPen(QPen(col, c["best_width"] if first else c["alt_width"]))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawLine(QPointF(*s.cue_path[0]), QPointF(*s.cue_path[1]))
-            p.drawLine(QPointF(*s.obj_path[0]), QPointF(*s.obj_path[1]))
+            segs = [s.cue_path] + list(zip(s.obj_path, s.obj_path[1:]))
+            if first and c["band_alpha"]:  # 공 굵기(지름) 띠: 지나가는 길에 다른 공/쿠션과 얼마나 여유가 있는지
+                band = QColor(col)
+                band.setAlpha(c["band_alpha"])
+                p.setPen(QPen(band, 2 * r, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                for a, b in segs:
+                    p.drawLine(QPointF(*a), QPointF(*b))
+            p.setPen(QPen(col, c["best_width"] if first else c["alt_width"]))
+            for a, b in segs:
+                p.drawLine(QPointF(*a), QPointF(*b))
             p.drawEllipse(QPointF(*s.ghost), r, r)
             if first:
                 p.setFont(QFont("Segoe UI", c["font_size"], QFont.Weight.Bold))
                 p.drawText(QPointF(s.ghost[0] + r + 4, s.ghost[1] - r - 4), f"{s.number}  {s.cut:.0f}°  power {s.power:.0%}")
+        a = self.advice
+        if a and a["number"] is not None:  # 시뮬 추천: 그 샷의 진행선 + 큐볼이 멈출 자리(점선 원) + 당점/파워
+            col = QColor(0, 220, 255, 230)
+            p.setPen(QPen(col, 2, Qt.PenStyle.DashLine))
+            cue = next((b for b in self.balls if b.kind == "cue"), None)
+            if cue is not None:
+                d = np.asarray(a["direction"], float)
+                d = d / max(float(np.linalg.norm(d)), 1e-9)
+                p.drawLine(QPointF(cue.x, cue.y), QPointF(cue.x + d[0] * 6 * r, cue.y + d[1] * 6 * r))
+            ex, ey = a["cue_end"]
+            p.drawEllipse(QPointF(ex, ey), r, r)
+            p.setFont(QFont("Segoe UI", c["font_size"], QFont.Weight.Bold))
+            p.drawText(QPointF(ex + r + 4, ey + r + 12), f"{a['number']}번 {a['label']} {a['power']:.0%}")
         if self.debug:
             p.setFont(QFont("Segoe UI", max(7, c["font_size"] - 3)))
             for b in self.balls:
