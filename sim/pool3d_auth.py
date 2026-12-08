@@ -90,6 +90,10 @@ class Auth:
         self.send_verification(r["idToken"])
         return self._save(self._account(r["idToken"], r["refreshToken"]))
 
+    def set_nickname(self, a: Account, nickname: str) -> Account:
+        self._idt("update", {"idToken": a.id_token, "displayName": nickname, "returnSecureToken": False})
+        return self._save(self._account(a.id_token, a.refresh_token))
+
     def send_verification(self, id_token: str) -> None:
         self._idt("sendOobCode", {"requestType": "VERIFY_EMAIL", "idToken": id_token})
 

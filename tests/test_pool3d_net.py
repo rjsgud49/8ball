@@ -9,7 +9,17 @@ pt = pytest.importorskip("pooltool")
 
 from sim import pool3d_net as net  # noqa: E402
 
-PORT = 50655
+
+
+def _free_port() -> int:  # 고정 포트는 Windows 예약 범위(Hyper-V 등, 재부팅마다 바뀜)에 걸릴 수 있음
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+PORT = _free_port()
 
 
 def pair():

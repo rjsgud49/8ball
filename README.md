@@ -51,10 +51,10 @@ python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미�
   마우스 조준·클릭으로 치기, 휠/1~0 파워, W/S 밀어/끌어, A/D 옆회전, R 새 게임. 간이 8볼 규칙(파울 → 공 프리, 8번 일찍 넣으면 패배).
 - **3D 당구** (`sim/pool3d.py`): 오픈소스 [pooltool](https://github.com/ekiefl/pooltool) (Apache 2.0) 8볼 + 한글 + AI 상대 + 1:1 네트워크 대전.
   `python -m venv .venv; .venv\Scripts\pip install pooltool-billiards --extra-index-url https://archive.panda3d.org/` →
-  `.venv\Scripts\python sim/pool3d.py` (시작 창: 닉네임 / AI 대전 · 방 만들기 · IP 참가). 게임 끝나면 R = 다시 하기.
+  `.venv\Scripts\python sim/pool3d.py` (전체화면, 게임 안 메뉴: AI 대전 · 친구와 대전(방 만들기/IP 참가) · 같은 PC 2인 · 계정(로그인/가입/닉네임). `--windowed` = 창 모드). 게임 끝나면 R = 다시 하기, Esc = 메뉴.
   AI(`sim/pool3d_ai.py`)는 후보 샷을 pooltool 물리+규칙으로 미리 쳐 보고 고르며, 실제 결과를 `out/pool3d_ai.json` 에 쌓아 학습.
   네트워크(`sim/pool3d_net.py`)는 서버 없이 TCP 50555, 샷마다 큐 값 + 공 위치 전송. 한글은 `sim/pool3d_ko.py`.
-  EXE: `.venv\Scripts\python -m PyInstaller --noconfirm --name pool3d --windowed --distpath dist3d --workpath build3d --specpath build3d --paths . --collect-all pooltool --collect-all panda3d --collect-all direct --collect-all simplepbr --collect-all gltf --collect-all numba --collect-all llvmlite --hidden-import sim.pool3d_ko --hidden-import sim.pool3d_ai --hidden-import sim.pool3d_net sim/pool3d.py` → `dist3d/pool3d/` (약 460MB, zip 약 200MB).
+  EXE: `.venv\Scripts\python -m PyInstaller --noconfirm --name pool3d --windowed --distpath dist3d --workpath build3d --specpath build3d --paths . --collect-all pooltool --collect-all panda3d --collect-all direct --collect-all simplepbr --collect-all gltf --collect-all numba --collect-all llvmlite --hidden-import sim.pool3d_ko --hidden-import sim.pool3d_ai --hidden-import sim.pool3d_net --hidden-import sim.pool3d_auth --hidden-import sim.pool3d_menu sim/pool3d.py` → `dist3d/pool3d/` (약 460MB, zip 약 200MB).
   AMD 그래픽에서 simplepbr 이 죽어서 PBR 없이 그림. 시작하자마자 죽으면 `~/.config/pooltool/general.yaml` 의 `gl_version` 을 3.3 으로.
 - **시뮬 추천** (`sim/search.py`): 공이 멈추면 별도 프로세스에서 상위 샷 × 파워 3 × 당점 3 을 시뮬 → 들어가고 다음 샷이 가장 쉬운 조합을
   오버레이에 하늘색 점선(큐볼이 멈출 자리 + 당점/파워)으로. 3~8초 걸림.

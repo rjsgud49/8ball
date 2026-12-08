@@ -88,14 +88,17 @@ def test_api_key_from_file_or_env(tmp_path, monkeypatch):
 
 def test_handshake_rejects_unverified_peer():
     from sim import pool3d_net as net
+    from tests.test_pool3d_net import _free_port
+
+    p1, p2 = _free_port(), _free_port()
 
     ok = {"good": "인증된닉"}
     verify = lambda t: ok.get(t)  # noqa: E731
     res = {}
-    th = threading.Thread(target=lambda: res.update(h=net.host("방장", port=50656, timeout=10, token="good", verify=verify)))
+    th = threading.Thread(target=lambda: res.update(h=net.host("방장", port=p1, timeout=10, token="good", verify=verify)))
     th.start()
     threading.Event().wait(0.5)
-    g = net.join("127.0.0.1", "가짜이름", port=50656, token="good", verify=verify)
+    g = net.join("127.0.0.1", "가짜이름", port=p1, token="good", verify=verify)
     th.join()
     assert res["h"].peer_name == "인증된닉" and g.peer_name == "인증된닉"  # 보낸 이름이 아니라 계정 닉네임
     res["h"].close(), g.close()
@@ -104,7 +107,7 @@ def test_handshake_rejects_unverified_peer():
 
     def host_bad():
         try:
-            net.host("방장", port=50657, timeout=10, token="good", verify=verify)
+            net.host("방장", port=p2, timeout=10, token="good", verify=verify)
         except ConnectionError as e:
             err["e"] = e
 
@@ -112,7 +115,7 @@ def test_handshake_rejects_unverified_peer():
     th.start()
     threading.Event().wait(0.5)
     try:
-        net.join("127.0.0.1", "손님", port=50657, token="forged", verify=verify)
+        net.join("127.0.0.1", "손님", port=p2, token="forged", verify=verify)
     except (ConnectionError, OSError):
         pass
     th.join()
