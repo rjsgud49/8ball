@@ -6,6 +6,7 @@ install(root, start) 의 start 는 게임을 시작하는 콜백 묶음:
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +26,31 @@ from sim import pool3d_net as net
 from sim.pool3d_auth import STATE, Auth, AuthError, api_key
 
 LEVELS = {"쉬움": 1.5, "보통": 0.5, "어려움": 0.2}
+
+# 룰 설정 (AI 대전·같은 PC 2인에 적용. 친구와 대전은 양쪽 물리가 같아야 해서 항상 기본 규칙)
+RULES_PATH = STATE.parent / "rules.json"
+RULE_CHOICES = {  # 키: (이름, [(값, 보이는 글자)...]) — 첫 값이 기본
+    "call_shot": ("콜샷", [(True, "켬 (넣을 공·포켓 지정)"), (False, "끔 (자기 공 아무거나)")]),
+    "bih": ("반칙 시 공 프리", [("anywhere", "아무 데나"), ("behind_line", "헤드라인 뒤에서만")]),
+    "three_foul": ("3연속 반칙 패배", [(True, "켬"), (False, "끔")]),
+    "cloth": ("당구대 천", [("normal", "보통"), ("fast", "빠름 (공이 오래 굴러감)"), ("slow", "느림")]),
+    "cushion": ("쿠션 탄성", [("normal", "보통"), ("bouncy", "강함"), ("dead", "약함")]),
+}
+
+
+def load_rules() -> dict:
+    rules = {k: v[1][0][0] for k, v in RULE_CHOICES.items()}
+    try:
+        saved = json.loads(RULES_PATH.read_text(encoding="utf-8"))
+        rules.update({k: v for k, v in saved.items() if k in RULE_CHOICES and v in [c for c, _ in RULE_CHOICES[k][1]]})
+    except (OSError, ValueError):
+        pass
+    return rules
+
+
+def save_rules(rules: dict) -> None:
+    RULES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    RULES_PATH.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
 GUEST = STATE.parent / "guest_name.txt"
 
 S = SimpleNamespace(auth=None, acct=None, msg="", start=None, host=None, busy=False)
@@ -155,6 +181,7 @@ class MainMenu(_Menu):
         self.add_button(_btn("친구와 대전", MenuNavigator.go_to_menu("pool3d_net")))
         self.add_button(_btn("같은 PC 2인", lambda: S.start.manual(my_name())))
         self.add_button(_btn("계정", MenuNavigator.go_to_menu("pool3d_account")))
+        self.add_button(_btn("룰 설정", MenuNavigator.go_to_menu("pool3d_rules")))
         self.add_button(_btn("설정", MenuNavigator.go_to_menu("pool3d_settings")))
         self.add_button(_btn("종료", MenuNavigator.quit_application))
 
@@ -185,6 +212,32 @@ def _gfx_menu():
             self.back_button = MenuBackButton.create(MenuNavigator.go_to_menu("pool3d_settings"))
 
     return GfxMenu
+
+
+class RulesMenu(_Menu):
+    """항목을 누를 때마다 다음 값으로 바뀌고 바로 저장 (다음 판부터 적용)."""
+    name = "pool3d_rules"
+    title_text = "룰 설정"
+
+    def populate(self) -> None:
+        self.head()
+        self.add_text(MenuText.create(text="누르면 바뀝니다. 다음 판부터 적용 (친구와 대전은 항상 기본 규칙)."))
+        rules = load_rules()
+        for key, (label, choices) in RULE_CHOICES.items():
+            values = [v for v, _ in choices]
+            i = values.index(rules[key])
+            self.add_button(_btn(f"{label}: {choices[i][1]}", lambda k=key, v=values[(i + 1) % len(values)]: self._set(k, v)))
+        self.add_button(_btn("기본값으로", self._reset))
+
+    def _set(self, key, value) -> None:
+        rules = load_rules()
+        rules[key] = value
+        save_rules(rules)
+        MenuRegistry.show_menu(self.name)
+
+    def _reset(self) -> None:
+        save_rules({})
+        MenuRegistry.show_menu(self.name)
 
 
 class AIMenu(_Menu):
@@ -389,7 +442,7 @@ def install(root: Path, start) -> None:
     S.auth = Auth(key) if key else None
     S.acct = S.auth.load() if S.auth else None
     S.start = start
-    for m in (MainMenu, SettingsMenu, AIMenu, NetMenu, HostWaitMenu, AccountMenu, _gfx_menu()):
+    for m in (MainMenu, SettingsMenu, RulesMenu, AIMenu, NetMenu, HostWaitMenu, AccountMenu, _gfx_menu()):
         MenuRegistry.register(m)
     _esc_goes_back()
     _hover_sound()

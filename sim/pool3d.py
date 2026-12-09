@@ -443,6 +443,10 @@ def install_players() -> None:
         clear_overlay()
         create(self)
         Global.game.players = SESSION["make"]()
+        from sim.pool3d_menu import load_rules
+        from pooltool.system.datatypes import multisystem
+
+        apply_rules(Global.game, multisystem.active, None if peer is not None else load_rules())
 
     Game._create_system = _create_system
 
@@ -539,6 +543,45 @@ def install_players() -> None:
             ai.record_game(info.winner.ai is ai)
 
     Ruleset.process_and_advance = process_and_advance
+
+
+CLOTH = {"normal": 1.0, "fast": 0.6, "slow": 1.6}  # 구름 마찰 배수
+CUSHION = {"normal": None, "bouncy": 0.93, "dead": 0.72}  # 쿠션 반발 계수 (pooltool 기본 0.85)
+
+
+def apply_rules(game, system, rules: dict | None) -> None:
+    """룰 설정을 이번 판에 적용. None = 기본 규칙 (네트워크 대전: 양쪽 물리가 같아야 함).
+    판마다 game 에 기억 → AI 가 판을 복사해 미리 쳐 볼 때도 같은 규칙."""
+    import attrs
+
+    if not rules:
+        return
+    game._rules = rules
+    game.three_foul_rule = rules["three_foul"]
+    for b in system.balls.values():
+        e_c = CUSHION[rules["cushion"]]
+        b.params = attrs.evolve(b.params, u_r=b.params.u_r * CLOTH[rules["cloth"]],
+                                **({"e_c": e_c} if e_c is not None else {}))
+
+
+def install_rules() -> None:
+    """콜샷 끄기 / 공 프리를 헤드라인 뒤로: pooltool 8볼의 다음 샷 조건을 고쳐서."""
+    from pooltool.ruleset.datatypes import BallInHandOptions
+    from pooltool.ruleset.eight_ball import _EightBall as EightBall
+
+    nxt = EightBall.next_shot_constraints
+
+    def next_shot_constraints(self, shot):
+        c = nxt(self, shot)
+        r = getattr(self, "_rules", None)
+        if r:
+            if not r["call_shot"]:
+                c.call_shot = False
+            if r["bih"] == "behind_line" and c.ball_in_hand is BallInHandOptions.ANYWHERE:
+                c.ball_in_hand = BallInHandOptions.BEHIND_LINE
+        return c
+
+    EightBall.next_shot_constraints = next_shot_constraints
 
 
 def player_groups(game) -> dict[str, str]:
@@ -759,6 +802,7 @@ def main() -> None:
         net=lambda peer, host: play(**net_session(peer, host)),
     ))
     install_players()
+    install_rules()
     install_group_hud(tr=pool3d_ko.tr if not args.english else (lambda s: s))
     install_rematch()
     sys.argv = [sys.argv[0], *rest]

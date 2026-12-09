@@ -85,3 +85,26 @@ def test_hud_state_me_left_and_remaining_balls():
     assert dict(ai_side[2])[3] is False and dict(ai_side[2])[1] is True
     assert [n for n, _ in st["sides"][0][2]] == list(range(9, 16))
     assert hud_state(game, system) == st  # 같은 상태 = 같은 값 → 다시 안 그림
+
+
+def test_rules_applied(tmp_path, monkeypatch):
+    from pooltool.ruleset.datatypes import BallInHandOptions
+
+    import sim.pool3d_menu as menu
+    from sim.pool3d import apply_rules, install_rules
+
+    monkeypatch.setattr(menu, "RULES_PATH", tmp_path / "rules.json")
+    assert menu.load_rules()["call_shot"] is True  # 저장 없으면 기본값
+    menu.save_rules({"call_shot": False, "bih": "behind_line", "cloth": "fast", "cushion": "nope"})
+    rules = menu.load_rules()
+    assert rules["cushion"] == "normal"  # 잘못된 값은 무시
+    install_rules()
+    game, system = new_game(None, None)
+    u_r = system.balls["1"].params.u_r
+    apply_rules(game, system, rules)
+    assert system.balls["1"].params.u_r == pytest.approx(u_r * 0.6) and game.three_foul_rule is True
+    system.cue.set_state(V0=0.3, phi=pt.aim.at_ball(system, "1"))  # 약해서 쿠션도 못 닿음 = 반칙
+    pt.simulate(system, inplace=True)
+    game.process_and_advance(system)
+    c = game.shot_constraints
+    assert c.call_shot is False and c.ball_in_hand is BallInHandOptions.BEHIND_LINE
