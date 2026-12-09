@@ -162,8 +162,11 @@ class PoolAI:
                         fallback = (V0, phi, b, bid, pid)
                     if info.turn_over and not won:
                         continue
+                    base = self.rate(cat) + (10 if won else 0)
+                    if best is not None and base + 0.3 <= best[0]:  # 다음 샷이 아무리 쉬워도(_ease ≤ 1) 못 이김 → 계산 생략
+                        continue
                     rest = [x for x in ids if x != bid and on_table(s, x)] or ["8"] * on_table(s, "8")
-                    value = self.rate(cat) + 0.3 * self._ease(s, game, rest) + (10 if won else 0)
+                    value = base + 0.3 * self._ease(s, game, rest)
                     if best is None or value > best[0]:
                         best = (value, V0, phi, b, bid, pid, cat)
         if best is not None:

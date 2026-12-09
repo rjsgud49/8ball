@@ -18,8 +18,9 @@ from pathlib import Path
 
 if getattr(sys, "frozen", False):  # PyInstaller exe
     ROOT = Path(sys.executable).resolve().parent
-    # numba 는 컴파일 캐시를 소스 옆에 쓰는데 exe 엔 소스가 없음 → 사용자 폴더로
-    os.environ.setdefault("NUMBA_CACHE_DIR", str(Path.home() / ".cache" / "pool3d_numba"))
+    # 물리 코드 컴파일은 약 1분 → 빌드 때 `pool3d.exe --warmup` 으로 exe 폴더 안에 캐시를 만들어 같이 배포.
+    # 캐시는 CPU 종류별이라 'generic' 으로 컴파일해야 다른 PC 에서도 그대로 씀 (속도 차이는 측정상 없음)
+    os.environ.setdefault("NUMBA_CPU_NAME", "generic")
 else:
     ROOT = Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(ROOT))
@@ -347,8 +348,8 @@ def player_groups(game) -> dict[str, str]:
     return {p.name: groups.get(p.name, "undecided") for p in game.players}
 
 
-def install_group_hud() -> None:
-    """화면 위 가운데에 내 공(솔리드/스트라이프) 표시. 사람이 한 명이면 그 사람 것만."""
+def install_group_hud(tr=lambda s: s) -> None:
+    """화면 위 가운데에 내 공(솔리드/스트라이프) + 차례 안내. 사람이 한 명이면 그 사람 것만. tr = 한글 번역 (줄마다)."""
     from pooltool.ani.hud import PlayerStats
 
     update = PlayerStats.update
@@ -366,9 +367,14 @@ def install_group_hud() -> None:
             lines.append(f"{up.name}'s turn: please wait")
         else:
             lines.append("My turn: shoot" if len(humans) == 1 else f"{up.name}'s turn: shoot")
-        for i, line in enumerate(lines):  # 줄마다 따로: 한글 패치(tr)가 한 줄씩 번역
-            self.on_screen.append(autils.CustomOnscreenText(text=line, pos=(0, 0.88 - 0.075 * i), scale=0.07,
-                                                            fg=(1, 1, 0.6, 1), bg=(0, 0, 0, 0.6), mayChange=True))
+            sc = game.shot_constraints  # 이번 샷에 먼저 해야 할 일 (안 하면 반칙이거나 막힘)
+            if str(sc.ball_in_hand) != "none":
+                lines.append("Hint: ball in hand")
+            if sc.call_shot and sc.ball_call is None:
+                lines.append("Hint: call shot")
+        # 한 덩어리 글씨 = 뒤 어두운 판도 하나 (줄마다 따로 만들면 일부 줄의 판이 안 그려짐)
+        self.on_screen.append(autils.CustomOnscreenText(text="\n".join(map(tr, lines)), pos=(0, 0.89), scale=0.065,
+                                                        fg=(1, 1, 0.6, 1), bg=(0, 0, 0, 0.6), mayChange=True))
 
     PlayerStats.update = new_update
 
@@ -427,7 +433,14 @@ def main() -> None:
     ap.add_argument("--watch", action="store_true", help="AI vs AI")
     ap.add_argument("--windowed", action="store_true", help="전체화면 대신 창 모드")
     ap.add_argument("--english", action="store_true", help="한글 패치 끄기")
+    ap.add_argument("--warmup", action="store_true", help="물리 코드만 컴파일(캐시)하고 끝 (빌드 때 씀)")
     args, rest = ap.parse_known_args()
+    if args.warmup:
+        from pooltool.evolution.event_based.simulate import simulate
+        from pooltool.system import System
+
+        simulate(System.example(), inplace=True)
+        return
     if not args.english:
         from sim import pool3d_ko
 
@@ -444,8 +457,9 @@ def main() -> None:
     elif args.ai:
         set_session(**ai_session(args.name, args.noise))
     elif args.host:
-        print(f"방 만들기: 상대는 {net.local_ip()} 로 참가 (포트 {net.PORT}). 기다리는 중...", flush=True)
-        set_session(**net_session(net.host(args.name), host=True))
+        srv = net.listen()
+        print(f"방 만들기: 상대는 {net.address(srv)} 로 참가. 기다리는 중...", flush=True)
+        set_session(**net_session(net.host(args.name, srv=srv), host=True))
     elif args.join:
         set_session(**net_session(net.join(args.join, args.name), host=False))
 
@@ -457,7 +471,7 @@ def main() -> None:
         net=lambda peer, host: play(**net_session(peer, host)),
     ))
     install_players()
-    install_group_hud()
+    install_group_hud(tr=pool3d_ko.tr if not args.english else (lambda s: s))
     install_rematch()
     sys.argv = [sys.argv[0], *rest]
     run()

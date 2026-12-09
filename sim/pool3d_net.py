@@ -10,10 +10,13 @@ import queue
 import random
 import socket
 import threading
+import time
 from collections import defaultdict
 
 PORT = 50555
-VERSION = 1
+PORTS = (PORT, 41555, 32555, 23555, 0)  # Windows 가 포트 대역을 예약해 막는 경우가 있음 → 차례로, 마지막은 OS 가 고른 빈 포트
+VERSION = 2  # 2: ping (상대가 말없이 사라져도 알아챔)
+PING, DEAD = 3.0, 15.0  # 초: ping 간격 / 이만큼 아무것도 안 오면 끊긴 것으로
 
 
 def local_ip() -> str:
@@ -34,16 +37,28 @@ class Peer:
         self.boxes: dict[str, queue.Queue] = defaultdict(queue.Queue)  # 메시지 종류별 (기다리는 동안 다른 종류를 버리지 않게)
         self.closed = False
         self._file = f  # 인사 때 쓴 버퍼 그대로 (새로 만들면 이미 읽어 둔 데이터를 잃음)
+        self.last = time.monotonic()  # 마지막으로 뭐라도 받은 때
         threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._ping, daemon=True).start()
 
     def _read(self) -> None:
         try:
             for line in self._file:
+                self.last = time.monotonic()
                 msg = json.loads(line)
-                self.boxes[msg.get("t", "")].put(msg)
+                if msg.get("t") != "ping":
+                    self.boxes[msg.get("t", "")].put(msg)
         except (OSError, ValueError):
             pass
         self.closed = True
+
+    def _ping(self) -> None:
+        """와이파이 끊김·강제 종료는 TCP 가 알려 주지 않음 → 서로 ping, DEAD 초 동안 조용하면 끊긴 것."""
+        while not self.closed:
+            self.send({"t": "ping"})
+            time.sleep(PING)
+            if time.monotonic() - self.last > DEAD:
+                self.close()
 
     def send(self, msg: dict) -> None:
         try:
@@ -105,13 +120,33 @@ def _check(sock, got: dict, verify) -> str:
     return nick
 
 
-def host(name: str, port: int = PORT, timeout: float | None = None, stop: threading.Event | None = None,
-         token: str | None = None, verify=None) -> Peer:
-    """방 만들기: 한 명이 접속할 때까지 대기 (stop 이 켜지면 중단). token/verify = Firebase 로그인 (sim/pool3d_auth)."""
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("0.0.0.0", port))
-    srv.listen(1)
+def listen(ports=PORTS) -> socket.socket:
+    """방 만들기용 소켓: ports 를 차례로 시도 (전부 막히면 마지막 OSError)."""
+    err = None
+    for port in ports:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            srv.bind(("0.0.0.0", port))
+            srv.listen(1)
+            return srv
+        except OSError as e:
+            srv.close()
+            err = e
+    raise err
+
+
+def address(srv: socket.socket) -> str:
+    """상대가 '참가' 칸에 넣을 주소. 기본 포트면 IP 만."""
+    port = srv.getsockname()[1]
+    return local_ip() if port == PORT else f"{local_ip()}:{port}"
+
+
+def host(name: str, port: int | None = None, timeout: float | None = None, stop: threading.Event | None = None,
+         token: str | None = None, verify=None, srv: socket.socket | None = None) -> Peer:
+    """방 만들기: 한 명이 접속할 때까지 대기 (stop 이 켜지면 중단). token/verify = Firebase 로그인 (sim/pool3d_auth).
+    srv = listen() 으로 미리 연 소켓 (주소를 먼저 보여 주려고). 없으면 port(없으면 PORTS) 로 엶."""
+    if srv is None:
+        srv = listen((port,) if port is not None else PORTS)
     srv.settimeout(0.5)
     waited = 0.0
     try:
@@ -133,7 +168,11 @@ def host(name: str, port: int = PORT, timeout: float | None = None, stop: thread
 
 
 def join(ip: str, name: str, port: int = PORT, timeout: float = 10.0, token: str | None = None, verify=None) -> Peer:
-    sock = socket.create_connection((ip, port), timeout=timeout)
+    """ip 는 "192.168.0.5" 또는 방장 화면에 나온 그대로 "192.168.0.5:41555"."""
+    if ip.count(":") == 1:
+        ip, p = ip.split(":")
+        port = int(p)
+    sock = socket.create_connection((ip.strip(), port), timeout=timeout)
     sock.settimeout(None)
     got, f = _hello(sock, {"t": "hello", "v": VERSION, "name": name, "token": token})
     return Peer(sock, f, name, _check(sock, got, verify), int(got["seed"]))

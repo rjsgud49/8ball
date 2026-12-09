@@ -73,3 +73,36 @@ def test_disconnect_wakes_waiting_player():
     with pytest.raises(ConnectionError):
         net.RemotePlayer(g).decide(None, None)
     g.close()
+
+
+def test_silent_peer_detected(monkeypatch):
+    """상대가 말없이 사라짐(ping 끊김) → DEAD 초 뒤 끊긴 것으로 → 기다리던 쪽이 깨어남."""
+    monkeypatch.setattr(net, "PING", 0.1)
+    monkeypatch.setattr(net, "DEAD", 0.5)
+    h, g = pair()
+    h.closed = True  # 방장 쪽 ping 만 멈춤 (소켓은 열린 채: 와이파이 끊김과 같음)
+    with pytest.raises(ConnectionError):
+        net.RemotePlayer(g).decide(None, None)
+    assert g.closed
+    h.close()
+    g.close()
+
+
+def test_listen_falls_back_and_join_takes_ip_port():
+    import socket
+
+    with socket.socket() as busy:
+        busy.bind(("0.0.0.0", 0))
+        busy.listen(1)
+        taken = busy.getsockname()[1]
+        srv = net.listen((taken, 0))  # 첫 포트가 막혀 있으면 다음 것
+    port = srv.getsockname()[1]
+    assert port != taken and net.address(srv).endswith(f":{port}")
+    res = {}
+    th = threading.Thread(target=lambda: res.setdefault("h", net.host("방장", srv=srv, timeout=10)))
+    th.start()
+    g = net.join(f"127.0.0.1:{port}", "손님", timeout=5)
+    th.join()
+    assert res["h"].peer_name == "손님"
+    res["h"].close()
+    g.close()

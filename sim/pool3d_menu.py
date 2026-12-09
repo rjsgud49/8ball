@@ -27,12 +27,42 @@ from sim.pool3d_auth import STATE, Auth, AuthError, api_key
 LEVELS = {"쉬움": 1.5, "보통": 0.5, "어려움": 0.2}
 GUEST = STATE.parent / "guest_name.txt"
 
-S = SimpleNamespace(auth=None, acct=None, msg="", start=None, host=None)
+S = SimpleNamespace(auth=None, acct=None, msg="", start=None, host=None, busy=False)
 
 
 def _say(msg: str, menu: str) -> None:
     S.msg = msg
     MenuRegistry.show_menu(menu)  # 다시 그려서 메시지/상태 반영
+
+
+def _bg(menu: str, fn, done) -> None:
+    """네트워크 일(로그인, 접속...)은 스레드에서 → 화면이 안 멈춤. 끝나면 done(결과, 예외) 를 게임 쪽에서 부름.
+    도는 동안 '처리 중...' 을 보여 주고, 버튼을 또 눌러도 무시."""
+    from pooltool.ani import tasks
+
+    if S.busy:
+        return
+    S.busy = True
+    box = {}
+
+    def work():
+        try:
+            box["ok"] = fn()
+        except Exception as e:  # noqa: BLE001  (어떤 실패든 메뉴에 글로 보여 줌)
+            box["err"] = e
+
+    th = threading.Thread(target=work, daemon=True)
+    th.start()
+    _say("처리 중...", menu)
+
+    def poll(task):
+        if th.is_alive():
+            return task.cont
+        S.busy = False
+        done(box.get("ok"), box.get("err"))
+        return task.done
+
+    tasks.add(poll, "pool3d_bg")
 
 
 def guest_name() -> str:
@@ -145,6 +175,18 @@ class SettingsMenu(_Menu):
         self.add_button(_btn("그래픽 · 소리", MenuNavigator.go_to_menu("settings")))
 
 
+def _gfx_menu():
+    """pooltool 의 그래픽·소리 설정. 뒤로 가기가 메인 메뉴로 고정 → 우리 설정 화면으로."""
+    from pooltool.ani.menu.menus.settings import SettingsMenu as PtSettings
+
+    class GfxMenu(PtSettings):
+        def __init__(self) -> None:
+            super().__init__()
+            self.back_button = MenuBackButton.create(MenuNavigator.go_to_menu("pool3d_settings"))
+
+    return GfxMenu
+
+
 class AIMenu(_Menu):
     name = "pool3d_ai"
     title_text = "AI 대전"
@@ -172,35 +214,43 @@ class NetMenu(_Menu):
         self.add_button(_btn("참가", self.join))
 
     def host(self) -> None:
-        try:
-            token, verify = net_auth()
-        except (PermissionError, AuthError) as e:
-            return _say(str(e), self.name)
-        S.host = {"stop": threading.Event(), "res": {}}
-        h, name = S.host, my_name()
+        def ready(r, err):
+            if err is not None:
+                return _say(str(err) if isinstance(err, (PermissionError, AuthError)) else f"방 만들기 실패: {err}",
+                            self.name)
+            (token, verify), srv = r
+            S.host = {"stop": threading.Event(), "res": {}, "addr": net.address(srv)}
+            h, name = S.host, my_name()
 
-        def wait():
-            try:
-                h["res"]["peer"] = net.host(name, stop=h["stop"], token=token, verify=verify)
-            except (OSError, ConnectionError) as e:
-                h["res"]["err"] = e
+            def wait():
+                try:
+                    h["res"]["peer"] = net.host(name, stop=h["stop"], token=token, verify=verify, srv=srv)
+                except (OSError, ConnectionError) as e:
+                    h["res"]["err"] = e
 
-        h["thread"] = threading.Thread(target=wait, daemon=True)
-        h["thread"].start()
-        MenuRegistry.show_menu("pool3d_host")
+            h["thread"] = threading.Thread(target=wait, daemon=True)
+            h["thread"].start()
+            MenuRegistry.show_menu("pool3d_host")
+
+        _bg(self.name, lambda: (net_auth(), net.listen()), ready)
 
     def join(self) -> None:
         ip = self.value("ip")
         if not ip:
             return _say("상대 IP 를 입력하세요.", self.name)
-        try:
+
+        def done(peer, err):
+            if isinstance(err, (PermissionError, AuthError)):
+                return _say(str(err), self.name)
+            if err is not None:
+                return _say(f"{ip} 에 접속 못 함: {err}", self.name)
+            S.start.net(peer, host=False)
+
+        def go():
             token, verify = net_auth()
-            peer = net.join(ip, my_name(), token=token, verify=verify)
-        except (PermissionError, AuthError) as e:
-            return _say(str(e), self.name)
-        except (OSError, ConnectionError) as e:
-            return _say(f"{ip} 에 접속 못 함: {e}", self.name)
-        S.start.net(peer, host=False)
+            return net.join(ip, my_name(), token=token, verify=verify)
+
+        _bg(self.name, go, done)
 
 
 class HostWaitMenu(_Menu):
@@ -209,7 +259,8 @@ class HostWaitMenu(_Menu):
 
     def populate(self) -> None:
         self.head(back=None)
-        self.add_text(MenuText.create(text=f"상대에게 내 IP {net.local_ip()} 를 알려 주세요."))
+        addr = S.host["addr"] if S.host else net.local_ip()
+        self.add_text(MenuText.create(text=f"상대에게 {addr} 를 알려 주세요. (상대: '참가' 칸에 그대로 입력)"))
         self.add_button(_btn("취소", self.cancel))
         from pooltool.ani import tasks
 
@@ -274,14 +325,16 @@ class AccountMenu(_Menu):
                 GUEST.write_text(nick, encoding="utf-8")
         super().hide()
 
-    def _run(self, fn, done: str = "") -> None:
-        try:
-            r = fn()
+    def _run(self, fn, done="") -> None:
+        """done: 성공 메시지 (또는 결과를 반영한 뒤 메시지를 만드는 함수)."""
+        def after(r, err):
+            if err is not None:
+                return _say(str(err) if isinstance(err, AuthError) else f"연결 실패: {err}", self.name)
             if hasattr(r, "email"):
                 S.acct = r
-        except AuthError as e:
-            return _say(str(e), self.name)
-        _say(done, self.name)
+            _say(done() if callable(done) else done, self.name)
+
+        _bg(self.name, fn, after)
 
     def login(self) -> None:
         email, pw = self.value("email"), self.value("pw")
@@ -303,11 +356,9 @@ class AccountMenu(_Menu):
         self._run(lambda: S.auth.reset_password(email), f"{email} 로 비밀번호 재설정 메일을 보냈습니다.")
 
     def check(self) -> None:
-        self._run(lambda: S.auth.refresh(S.acct.refresh_token))
-        if S.acct and not S.acct.verified:
-            _say("아직 인증되지 않았습니다. 메일의 인증 버튼을 눌러 주세요.", self.name)
-        elif S.acct:
-            _say("인증 완료! 이제 친구와 대전을 할 수 있습니다.", self.name)
+        self._run(lambda: S.auth.refresh(S.acct.refresh_token),
+                  lambda: "인증 완료! 이제 친구와 대전을 할 수 있습니다." if S.acct.verified
+                  else "아직 인증되지 않았습니다. 메일의 인증 버튼을 눌러 주세요.")
 
     def resend(self) -> None:
         self._run(lambda: S.auth.send_verification(S.acct.id_token), "인증 메일을 다시 보냈습니다.")
@@ -327,7 +378,7 @@ class AccountMenu(_Menu):
         _say(f"게스트 닉네임: {nick}", self.name)
 
     def logout(self) -> None:
-        S.auth.sign_out()
+        S.auth.sign_out()  # 저장된 로그인 파일만 지움 (네트워크 없음)
         S.acct = None
         _say("로그아웃했습니다.", self.name)
 
@@ -338,7 +389,7 @@ def install(root: Path, start) -> None:
     S.auth = Auth(key) if key else None
     S.acct = S.auth.load() if S.auth else None
     S.start = start
-    for m in (MainMenu, SettingsMenu, AIMenu, NetMenu, HostWaitMenu, AccountMenu):
+    for m in (MainMenu, SettingsMenu, AIMenu, NetMenu, HostWaitMenu, AccountMenu, _gfx_menu()):
         MenuRegistry.register(m)
     _esc_goes_back()
 
