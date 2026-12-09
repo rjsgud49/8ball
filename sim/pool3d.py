@@ -71,6 +71,66 @@ def play(make, **kw) -> None:
     Global.base.messenger.send("enter-game")
 
 
+TITLE = "pool3d"
+
+
+def already_running() -> bool:
+    """이미 켜져 있으면 그 창을 앞으로 가져오고 True (두 번째 실행은 바로 끝냄)."""
+    import ctypes
+
+    from panda3d.core import loadPrcFileData
+
+    k, u = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.windll.user32
+    global _mutex  # 프로세스가 끝날 때까지 핸들 유지
+    _mutex = k.CreateMutexW(None, False, "Local\\pool3d_single_instance")
+    if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
+        loadPrcFileData("pool3d-title", f"window-title {TITLE}")
+        return False
+    hwnd = u.FindWindowW(None, TITLE)
+    if hwnd:
+        u.ShowWindow(hwnd, 9)  # SW_RESTORE
+        u.SetForegroundWindow(hwnd)
+    else:  # 아직 창이 안 뜸 (방 만들기 대기 중 등)
+        u.MessageBoxW(None, "게임이 이미 실행 중입니다.", TITLE, 0x40)
+    return True
+
+
+def loading_screen(text: str = "물리 코드 준비 중") -> None:
+    """창이 뜨자마자 물리 코드 컴파일을 뒤에서 시작하고, 끝날 때까지 메뉴를 덮는 로딩 화면 (클릭 막음).
+    pooltool 은 게임 들어갈 때 화면을 멈춘 채 컴파일 → 그때쯤엔 이미 끝나 있어 바로 시작."""
+    import time
+
+    from direct.gui.DirectGui import DirectFrame
+    from pooltool.ani import tasks
+    from pooltool.evolution.event_based.simulate import simulate
+
+    init = Game.__init__
+
+    def new_init(self, *a, **k):
+        init(self, *a, **k)
+        done, t0 = [], time.time()
+        th = threading.Thread(target=lambda: (simulate(System.example(), inplace=True), done.append(1)), daemon=True)
+        th.start()
+        # 화면 전체를 덮는 프레임 (state normal → 아래 메뉴 버튼 클릭이 안 먹힘)
+        f = DirectFrame(parent=Global.aspect2d, frameColor=(0.02, 0.06, 0.04, 1), frameSize=(-5, 5, -1, 1),
+                        state="normal", sortOrder=1000)
+        label = autils.CustomOnscreenText(text="", pos=(0, 0), scale=0.08, fg=(1, 1, 1, 1), parent=Global.aspect2d,
+                                          mayChange=True, sort=1001)
+        f.setBin("gui-popup", 1000); label.setBin("gui-popup", 1001)
+
+        def tick(task):
+            if done or not th.is_alive():
+                f.destroy(); label.destroy()
+                return task.done
+            s = int(time.time() - t0)
+            label.setText(f"{text}{'.' * (s % 4)}\n\n{s}초  (처음 한 번만 최대 1분 걸려요)")
+            return task.cont
+
+        tasks.add(tick, "pool3d_loading")
+
+    Game.__init__ = new_init
+
+
 def fullscreen(on: bool = True) -> None:
     """테두리 없는 창을 화면 크기로 (Panda 진짜 전체화면은 해상도 전환 + pooltool 이 꺼 둠)."""
     if not on:
@@ -441,6 +501,8 @@ def main() -> None:
 
         simulate(System.example(), inplace=True)
         return
+    if already_running():
+        return
     if not args.english:
         from sim import pool3d_ko
 
@@ -449,6 +511,7 @@ def main() -> None:
     no_pause_on_opponent_turn()
     readable_overlays()
     default_2d_physics()
+    loading_screen("물리 코드 준비 중" if not args.english else "Preparing physics")
 
     if args.no_ai:
         set_session(**manual_session(args.name))

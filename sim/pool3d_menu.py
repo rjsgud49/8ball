@@ -392,6 +392,26 @@ def install(root: Path, start) -> None:
     for m in (MainMenu, SettingsMenu, AIMenu, NetMenu, HostWaitMenu, AccountMenu, _gfx_menu()):
         MenuRegistry.register(m)
     _esc_goes_back()
+    _hover_sound()
+
+
+def _hover_sound() -> None:
+    """메뉴 버튼·체크박스·드롭다운에 마우스를 올리면 작은 공 소리 (소리 설정/음량 따름)."""
+    from direct.gui import DirectGuiGlobals as DGG
+    from panda3d.core import Filename
+    from pooltool.ani.constants import sound_dir
+    from pooltool.ani.globals import Global
+
+    show = MenuRegistry.show_menu.__func__
+
+    def show_menu(cls, name):
+        if DGG.getDefaultRolloverSound() is None:  # 창(ShowBase)이 생긴 뒤 첫 메뉴에서 한 번 로드
+            s = Global.base.loader.loadSfx(Filename.from_os_specific(str(sound_dir / "ball.ogg")))
+            s.setVolume(0.25)
+            DGG.setDefaultRolloverSound(s)
+        show(cls, name)
+
+    MenuRegistry.show_menu = classmethod(show_menu)
 
 
 def _esc_goes_back() -> None:
