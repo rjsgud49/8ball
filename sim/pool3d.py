@@ -96,6 +96,33 @@ def fullscreen(on: bool = True) -> None:
     animate.window_task = window_task
 
 
+def readable_overlays() -> None:
+    """pooltool 안내창(AI 생각 중, 일시정지, 샷 계산 중...)은 어두운 화면에 검은 글씨 → 글씨 뒤에 어두운 판 + 흰 글씨."""
+    from direct.gui import DirectGuiGlobals as DGG
+
+    init = autils.TextOverlay.__init__
+
+    def new_init(self, *a, **k):
+        init(self, *a, **k)
+        self.title.configure(relief=DGG.FLAT, frameColor=(0, 0, 0, 0.7), pad=(0.4, 0.25), text_fg=(1, 1, 1, 1))
+        self.title.resetFrameSize()
+
+    autils.TextOverlay.__init__ = new_init
+
+
+def no_pause_on_opponent_turn() -> None:
+    """창이 포커스를 잃으면 pooltool 이 '클릭해서 계속' 일시정지 → AI/상대 차례면 멈출 이유가 없어 건너뜀."""
+    win_task = animate.window_task
+
+    def window_task(win=None):
+        game = Global.game
+        if game is not None and game.active_player.is_ai and not Global.base.win.get_properties().foreground:
+            return  # 창 크기 보정은 포커스가 돌아올 때 다시 불림
+        win_task(win)
+
+    animate.window_task = window_task
+
+
 def force_eight_ball() -> None:
     """AI/네트워크 대전은 8볼 + 포켓 테이블 고정 (캐롬대에서 8볼이면 넣을 곳이 없음)."""
     if settings.gameplay.game_type is not GameType.EIGHTBALL or settings.gameplay.table_name != TABLE_8BALL:
@@ -131,7 +158,7 @@ def install_rematch() -> None:
     def new_enter(self):
         enter(self)
         self.rematch_hint = autils.CustomOnscreenText(text="R = play again   Esc = menu", style=1, fg=(1, 1, 1, 1),
-                                                      pos=(0, -0.35), scale=0.05)
+                                                      bg=(0, 0, 0, 0.6), pos=(0, -0.35), scale=0.05)
         Global.base.accept("r", rematch)
         Global.task_mgr.add(esc_task, "game_over_esc", extraArgs=[self], appendTask=True)
         if SESSION["peer"] is not None:
@@ -308,6 +335,44 @@ def install_players() -> None:
     Ruleset.process_and_advance = process_and_advance
 
 
+def player_groups(game) -> dict[str, str]:
+    """선수 이름 → solids/stripes/undecided. 8볼 규칙은 치는 사람 그룹만 알려 줌 → 정해지는 순간 둘 다 기억."""
+    from pooltool.ruleset.eight_ball import BallGroup
+
+    groups = game.__dict__.setdefault("_groups", {})
+    g = getattr(game, "active_group", BallGroup.UNDECIDED)
+    if not groups and g in (BallGroup.SOLIDS, BallGroup.STRIPES):
+        other = BallGroup.STRIPES if g is BallGroup.SOLIDS else BallGroup.SOLIDS
+        groups.update({p.name: str(g if p is game.active_player else other) for p in game.players})
+    return {p.name: groups.get(p.name, "undecided") for p in game.players}
+
+
+def install_group_hud() -> None:
+    """화면 위 가운데에 내 공(솔리드/스트라이프) 표시. 사람이 한 명이면 그 사람 것만."""
+    from pooltool.ani.hud import PlayerStats
+
+    update = PlayerStats.update
+
+    def new_update(self, game):
+        update(self, game)  # self.on_screen 을 매 프레임 지우고 다시 만듦 → 같이 붙여 두면 같이 정리됨
+        groups = player_groups(game)
+        humans = [p for p in game.players if not p.is_ai]
+        if len(humans) == 1:
+            lines = [f"My balls: {groups[humans[0].name]}"]
+        else:
+            lines = [f"{p.name} balls: {groups[p.name]}" for p in game.players]
+        up = game.active_player  # 지금 누가 치고, 나는 뭘 해야 하는지
+        if up.is_ai:
+            lines.append(f"{up.name}'s turn: please wait")
+        else:
+            lines.append("My turn: shoot" if len(humans) == 1 else f"{up.name}'s turn: shoot")
+        for i, line in enumerate(lines):  # 줄마다 따로: 한글 패치(tr)가 한 줄씩 번역
+            self.on_screen.append(autils.CustomOnscreenText(text=line, pos=(0, 0.88 - 0.075 * i), scale=0.07,
+                                                            fg=(1, 1, 0.6, 1), bg=(0, 0, 0, 0.6), mayChange=True))
+
+    PlayerStats.update = new_update
+
+
 def ai_session(name: str, noise: float) -> dict:
     ai = PoolAI(noise_deg=noise, path=ROOT / "out" / "pool3d_ai.json")
     g = ai.data["games"]
@@ -368,6 +433,8 @@ def main() -> None:
 
         pool3d_ko.install()
     fullscreen(not args.windowed)
+    no_pause_on_opponent_turn()
+    readable_overlays()
     default_2d_physics()
 
     if args.no_ai:
@@ -390,6 +457,7 @@ def main() -> None:
         net=lambda peer, host: play(**net_session(peer, host)),
     ))
     install_players()
+    install_group_hud()
     install_rematch()
     sys.argv = [sys.argv[0], *rest]
     run()

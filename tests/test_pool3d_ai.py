@@ -49,3 +49,21 @@ def test_ai_vs_ai_legal_game_and_learning(tmp_path):
         ai.record(d.cat, ok)
     assert made >= 3  # 정확도 낮은 AI 라도 14샷 중 3개는 넣음
     assert (tmp_path / "ai.json").exists() and ai.data["shots"]
+
+
+def test_player_groups_remembered():
+    from pooltool.ruleset.eight_ball import BallGroup
+
+    from sim.pool3d import player_groups
+    from sim.pool3d_ko import tr
+
+    game, _ = new_game(None, None)
+    assert player_groups(game) == {"P0": "undecided", "P1": "undecided"}
+    game.shot_constraints.hittable = BallGroup.STRIPES.balls  # P0 이 스트라이프로 정해짐
+    assert player_groups(game) == {"P0": "stripes", "P1": "solids"}
+    game.shot_constraints.hittable = ("8",)  # 다 넣고 8번만 남아도 그대로
+    assert player_groups(game) == {"P0": "stripes", "P1": "solids"}
+    assert tr("My balls: solids") == "내 공: 솔리드(1~7)"
+    assert tr("P1 balls: stripes") == "P1 공: 스트라이프(9~15)"
+    assert tr("My turn: shoot").startswith("내 차례 - ")
+    assert tr("AI's turn: please wait") == "AI 차례 - 끝날 때까지 지켜보세요"

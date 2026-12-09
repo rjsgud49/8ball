@@ -39,7 +39,7 @@ KO = {
     # HUD / 안내
     "Press 'h' to toggle help": "'h' = 도움말", "BALL IN HAND": "공 프리", "Points\n": "점수\n",
     "Calculating shot...": "샷 계산 중...", "Compiling simulation code...": "물리 코드 준비 중...",
-    "Click to continue...": "클릭해서 계속...", "Calling shot not required for this shot.": "이번 샷은 콜샷 필요 없음.",
+    "Click to continue...": "일시정지 (다른 창을 눌러서) - 게임 화면을 클릭하면 계속", "Calling shot not required for this shot.": "이번 샷은 콜샷 필요 없음.",
     "Invalid position! Balls cannot overlap.": "놓을 수 없는 자리! 공끼리 겹침.",
     "No balls are available to move.": "옮길 수 있는 공이 없음.",
     "Release key with moused hovered over desired save slot": "원하는 저장 칸 위에서 키를 떼세요",
@@ -92,6 +92,11 @@ PATTERNS = [  # (정규식, 바꿀 형식) — 게임 로그의 f-string 메시�
     (r"(.+) called the (\w+) in the '(\w+)' pocket", "{0}: {1}번 → '{2}' 포켓 콜"),
     (r"Now cueing the (\w+) ball", "이제 {0} 공을 침"),
     (r"Frame (\d+)", "프레임 {0}"),
+    (r"My balls: (\w+)", "내 공: {0}"),
+    (r"(.+) balls: (\w+)", "{0} 공: {1}"),
+    (r"My turn: shoot", "내 차례 - 마우스로 조준, s 누른 채 마우스 아래→위로 치기 (h = 도움말)"),
+    (r"(.+)'s turn: please wait", "{0} 차례 - 끝날 때까지 지켜보세요"),
+    (r"(.+)'s turn: shoot", "{0} 차례 - 마우스로 조준, s 누른 채 마우스 아래→위로 치기 (h = 도움말)"),
 ]
 
 
