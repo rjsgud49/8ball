@@ -67,3 +67,21 @@ def test_player_groups_remembered():
     assert tr("P1 balls: stripes") == "P1 공: 스트라이프(9~15)"
     assert tr("My turn: shoot").startswith("내 차례 - ")
     assert tr("AI's turn: please wait") == "AI 차례 - 끝날 때까지 지켜보세요"
+
+
+def test_hud_state_me_left_and_remaining_balls():
+    from pooltool.ruleset.eight_ball import BallGroup
+
+    from sim.pool3d import hud_state
+
+    ai = PoolAI(noise_deg=0)
+    game, system = new_game(ai, None)  # P0 = AI, P1 = 사람 → 사람이 왼쪽
+    assert [s[0] for s in hud_state(game, system)["sides"]] == ["P1", "P0"]
+    game.shot_constraints.hittable = BallGroup.SOLIDS.balls  # 치는 P0(AI) = 솔리드
+    system.balls["3"].state.s = 4  # 3번 들어감
+    st = hud_state(game, system)
+    ai_side = st["sides"][1]
+    assert ai_side[1] == "solids" and ai_side[3] is True
+    assert dict(ai_side[2])[3] is False and dict(ai_side[2])[1] is True
+    assert [n for n, _ in st["sides"][0][2]] == list(range(9, 16))
+    assert hud_state(game, system) == st  # 같은 상태 = 같은 값 → 다시 안 그림

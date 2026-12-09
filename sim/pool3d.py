@@ -9,6 +9,7 @@ AI 는 친 샷마다 out/pool3d_ai.json 에 결과를 쌓아 다음 판단에 �
 설치: python -m venv .venv; .venv\\Scripts\\pip install pooltool-billiards --extra-index-url https://archive.panda3d.org/
 """
 import argparse
+import functools
 import os
 import random
 import sys
@@ -95,6 +96,150 @@ def already_running() -> bool:
     return True
 
 
+def fast_ball_models() -> None:
+    """샷이 끝날 때마다 pooltool 이 공 16개 + 그림자 층 ~320개 모델을 파일에서 다시 읽어 화면이 3초 멈춤
+    (매번 파일 확인 + 대소문자 조회) → 한 번 읽은 모델은 기억해 두고 복사본을 줌 (Panda 모델 풀과 같은 결과)."""
+    import functools
+
+    import pooltool.objects.ball.render as brender
+    from direct.showbase.Loader import Loader
+    from panda3d.core import NodePath
+
+    brender.panda_path = functools.lru_cache(maxsize=None)(brender.panda_path)
+    load, cache = Loader.loadModel, {}
+
+    def loadModel(self, modelPath, *a, **k):
+        if a or k or not isinstance(modelPath, str):
+            return load(self, modelPath, *a, **k)
+        if modelPath not in cache:
+            cache[modelPath] = load(self, modelPath)
+        return cache[modelPath].copyTo(NodePath())
+
+    Loader.loadModel = loadModel
+    # 공을 다시 만들 때마다 모델 폴더 검색(glob) + 모델 크기 계산(getTightBounds) 반복 → 결과 기억
+    from pooltool.objects.ball.sets import BallSet
+
+    ids = functools.lru_cache(maxsize=None)(lambda path: [p.stem for p in path.glob("*glb")])
+    BallSet.ids = property(lambda self: ids(self.path))
+    scale, scales = brender.BallRender.get_scale_factor, {}
+
+    def get_scale_factor(self, node):
+        key = (node.getName(), self._ball.params.R)
+        if key not in scales:
+            scales[key] = scale(self, node)
+        return scales[key]
+
+    brender.BallRender.get_scale_factor = get_scale_factor
+
+
+def prebuild_shot_animation() -> None:
+    """공이 굴러가기 시작하는 순간 화면 스레드가 애니메이션 조각 수천 개를 만드느라 0.05~0.25초 끊김
+    → 샷 계산 스레드에서 계산 직후 미리 만들어 두고, 화면 스레드는 받아 쓰기만 함 (못 만들었으면 원래대로)."""
+    from pooltool.ani import tasks
+    from pooltool.ani.modes.calculate import CalculateMode
+    from pooltool.ani.scene import RENDER_DT
+    from pooltool.evolution.engine import SimulationEngine
+    from pooltool.evolution.event_based.simulate import simulate
+    from pooltool.objects.ball.render import BallRender
+    from pooltool.system.render import SystemRender
+
+    pre: dict = {}
+    resample, sequence = SystemRender.resample, BallRender.get_playback_sequence
+
+    def run_simulation(self, system, task):
+        pre.clear()
+        simulate(system, engine=SimulationEngine(is_3d=settings.gameplay.three_dimensional), inplace=True)
+        try:
+            scene = self.scene
+            if not scene.is_parallel_mode:
+                speed = scene.playback_speed
+                built = {}
+                for sr in scene.systems.values():
+                    resample(sr, RENDER_DT * speed)
+                    built[("rs", id(sr))] = RENDER_DT * speed
+                hold = max(Sequence(sr.cue.get_stroke_sequence(scene.strokes.get(i, StrokeRecording()))).getDuration()
+                           for i, sr in scene.systems.items())
+                for sr in scene.systems.values():
+                    for ball in sr.balls.values():
+                        built[id(ball)] = (speed, hold, sequence(ball, speed, hold))
+                pre.update(built)
+        except Exception:  # 미리 못 만들면 화면 스레드가 원래대로 만듦
+            traceback.print_exc()
+            pre.clear()
+        tasks.remove("run_simulation")
+        return task.done
+
+    def new_resample(self, dt):
+        if pre.pop(("rs", id(self)), None) == dt:
+            return
+        resample(self, dt)
+
+    def new_sequence(self, playback_speed, hold):
+        got = pre.pop(id(self), None)
+        if got is not None and got[:2] == (playback_speed, hold):
+            return got[2]
+        return sequence(self, playback_speed, hold)
+
+    from direct.interval.IntervalGlobal import Sequence
+
+    CalculateMode.run_simulation = run_simulation
+    SystemRender.resample, BallRender.get_playback_sequence = new_resample, new_sequence
+
+
+def warm_physics() -> None:
+    """2D·3D 물리 둘 다 컴파일 (게임 기본은 2D, pooltool 자체 준비는 3D 만 함 → 첫 샷에서 15초 멈췄음)."""
+    from pooltool.evolution.engine import SimulationEngine
+    from pooltool.evolution.event_based.simulate import simulate
+
+    for is_3d in (True, False):
+        simulate(System.example(), engine=SimulationEngine(is_3d=is_3d), inplace=True)
+
+
+AI_STROKE = [False]  # 다음 계산 모드에서 AI 큐 동작을 보여 줄지
+
+
+def ai_stroke(V0: float, hz: int = 60) -> StrokeRecording:
+    """AI 가 칠 때 큐를 뒤로 뺐다 치는 동작 (세기에 따라 백스윙 길이·속도). 위치는 공에서 뒤로 m."""
+    back = 0.06 + 0.14 * min(V0 / 6, 1)
+    t_back, t_hold, t_fwd = 0.45, 0.15, max(0.08, 1.5 * back / max(V0, 0.3))
+    ts = np.arange(0, t_back + t_hold + t_fwd + 1e-9, 1 / hz)
+    xs = np.where(ts < t_back, back * np.sin(ts / t_back * np.pi / 2),
+                  np.where(ts < t_back + t_hold, back, back * (1 - (ts - t_back - t_hold) / t_fwd)))
+    return StrokeRecording(positions=[float(x) for x in np.clip(xs, 0, None)], times=[float(t) for t in ts])
+
+
+def stroke_while_calculating() -> None:
+    """다른 당구 게임처럼 계산 시간을 동작으로 가림: AI 샷은 계산이 도는 동안 큐 스트로크를 보여 주고,
+    스트로크가 끝나야 공이 움직임 (그 전에 계산이 끝나도 기다림). 사람 샷은 이미 직접 친 동작이 보였으니 그대로."""
+    from direct.interval.IntervalGlobal import Sequence
+    from pooltool.ani.modes.calculate import CalculateMode
+
+    enter, view, leave = CalculateMode.enter, CalculateMode.calculate_view_task, CalculateMode.exit
+
+    def new_enter(self):
+        enter(self)
+        self._stroke = None
+        rec = self.scene.strokes.get(self.scene.multisystem.active_index)
+        if AI_STROKE[0] and rec is not None and rec.positions:
+            self.scene.cue.show()
+            self._stroke = Sequence(self.scene.cue.get_stroke_sequence(rec))
+            self._stroke.start()
+        AI_STROKE[0] = False
+
+    def new_view(self, task):
+        if getattr(self, "_stroke", None) is not None and self._stroke.isPlaying():
+            return task.cont
+        return view(self, task)
+
+    def new_exit(self):
+        if getattr(self, "_stroke", None) is not None:
+            self._stroke.finish()
+            self._stroke = None
+        leave(self)
+
+    CalculateMode.enter, CalculateMode.calculate_view_task, CalculateMode.exit = new_enter, new_view, new_exit
+
+
 def loading_screen(text: str = "물리 코드 준비 중") -> None:
     """창이 뜨자마자 물리 코드 컴파일을 뒤에서 시작하고, 끝날 때까지 메뉴를 덮는 로딩 화면 (클릭 막음).
     pooltool 은 게임 들어갈 때 화면을 멈춘 채 컴파일 → 그때쯤엔 이미 끝나 있어 바로 시작."""
@@ -102,14 +247,13 @@ def loading_screen(text: str = "물리 코드 준비 중") -> None:
 
     from direct.gui.DirectGui import DirectFrame
     from pooltool.ani import tasks
-    from pooltool.evolution.event_based.simulate import simulate
 
     init = Game.__init__
 
     def new_init(self, *a, **k):
         init(self, *a, **k)
         done, t0 = [], time.time()
-        th = threading.Thread(target=lambda: (simulate(System.example(), inplace=True), done.append(1)), daemon=True)
+        th = threading.Thread(target=lambda: (warm_physics(), done.append(1)), daemon=True)
         th.start()
         # 화면 전체를 덮는 프레임 (state normal → 아래 메뉴 버튼 클릭이 안 먹힘)
         f = DirectFrame(parent=Global.aspect2d, frameColor=(0.02, 0.06, 0.04, 1), frameSize=(-5, 5, -1, 1),
@@ -364,7 +508,8 @@ def install_players() -> None:
         d.action.apply(system.cue)
         self.scene.cue.set_render_state_as_object_state()
         Global.mode_mgr.mode_stroked_from = Mode.aim
-        self.scene.record_stroke(StrokeRecording())
+        self.scene.record_stroke(ai_stroke(system.cue.V0))
+        AI_STROKE[0] = True
         system.strike()
         Global.mode_mgr.change_mode(Mode.calculate)
         return task.done
@@ -408,33 +553,112 @@ def player_groups(game) -> dict[str, str]:
     return {p.name: groups.get(p.name, "undecided") for p in game.players}
 
 
+BALL_RGB = {1: (1, 0.78, 0), 2: (0.05, 0.25, 0.85), 3: (0.85, 0.05, 0.05), 4: (0.45, 0.1, 0.65),
+            5: (1, 0.45, 0), 6: (0, 0.5, 0.2), 7: (0.5, 0.05, 0.05), 8: (0.05, 0.05, 0.05)}
+
+
+@functools.cache
+def ball_texture(n: int):
+    """남은 공 아이콘 (1~15). 솔리드는 통째로 색, 스트라이프는 가운데 띠만 색, 가운데 번호 자리는 흰색."""
+    from panda3d.core import PNMImage, Texture
+
+    S, c = 64, BALL_RGB[n if n <= 8 else n - 8]
+    yy, xx = np.mgrid[0:S, 0:S] - (S - 1) / 2
+    d = np.hypot(xx, yy) / (S / 2)
+    white = (d < 0.36) | ((n > 8) & (np.abs(yy) > S * 0.24))
+    shade = 1 - 0.35 * np.clip(d, 0, 1) ** 2
+    img = PNMImage(S, S, 4)
+    for y in range(S):
+        for x in range(S):
+            col = (1, 1, 1) if white[y, x] else c
+            img.setXelA(x, y, *(v * shade[y, x] for v in col), 1.0 if d[y, x] <= 1 else 0.0)
+    tex = Texture(f"pool3d_ball_{n}")
+    tex.load(img)
+    return tex
+
+
+def hud_state(game, system) -> dict:
+    """상단 바에 그릴 것: 선수(왼쪽 = 나), 그룹, 남은 공, 차례, 안내 줄. 같으면 다시 안 그림."""
+    groups = player_groups(game)
+    humans = [p for p in game.players if not p.is_ai]
+    players = sorted(game.players, key=lambda p: p.is_ai) if len(humans) == 1 else list(game.players)
+
+    def on_table(bid):  # 샷 재생 중엔 친 직전 상태 (결과 미리 안 보이게)
+        b = system.balls.get(bid)
+        if b is None:
+            return False
+        st = b.history[0] if len(b.history) else b.state
+        return st.s != 4  # pocketed
+
+    sides = []
+    for p in players:
+        g = groups[p.name]
+        nums = range(1, 8) if g == "solids" else range(9, 16) if g == "stripes" else ()
+        sides.append((p.name, g, tuple((n, on_table(str(n))) for n in nums), p is game.active_player,
+                      game.score[p.name]))
+    up = game.active_player
+    lines = []
+    if up.is_ai:
+        lines.append(f"{up.name}'s turn: please wait")
+    else:
+        lines.append("My turn: shoot" if len(humans) == 1 else f"{up.name}'s turn: shoot")
+        sc = game.shot_constraints
+        if str(sc.ball_in_hand) != "none":
+            lines.append("Hint: ball in hand")
+        if sc.call_shot and sc.ball_call is None:
+            lines.append("Hint: call shot")
+    return dict(sides=tuple(sides), lines=tuple(lines), eight=on_table("8"))
+
+
+def build_top_bar(st: dict, tr=lambda s: s):
+    """일반 8볼 게임처럼 위쪽에 [나 | 점수 | 상대], 각자 남은 공 아이콘 (넣은 공은 흐리게), 차례인 쪽은 초록 테두리."""
+    from direct.gui.DirectGui import DirectFrame
+    from direct.gui.OnscreenImage import OnscreenImage
+    from panda3d.core import NodePath, TextNode, TransparencyAttrib
+
+    bar = Global.aspect2d.attachNewNode("pool3d_top_bar")
+    text = lambda **k: autils.CustomOnscreenText(parent=bar, mayChange=False, **k)  # noqa: E731
+    for side, (name, group, balls, active, score) in zip((-1, 1), st["sides"]):
+        cx, w = side * 0.63, 0.5
+        if active:  # 테두리 = 조금 큰 밝은 판 뒤에 깔기
+            DirectFrame(parent=bar, frameColor=(0.3, 0.95, 0.4, 0.9), frameSize=(-w - 0.012, w + 0.012, -0.112, 0.112),
+                        pos=(cx, 0, 0.86))
+        DirectFrame(parent=bar, frameColor=(0.05, 0.2, 0.1, 0.92) if active else (0, 0, 0, 0.6),
+                    frameSize=(-w, w, -0.1, 0.1), pos=(cx, 0, 0.86))
+        x0 = cx - w + 0.05
+        text(text=name + ("   ◀ " + tr("Turn") if active else ""), pos=(x0, 0.895), scale=0.05, align=TextNode.ALeft,
+             fg=(1, 1, 1, 1) if active else (0.8, 0.8, 0.8, 1))
+        text(text=str(score), pos=(cx + w - 0.05, 0.895), scale=0.05, align=TextNode.ARight, fg=(1, 0.9, 0.4, 1))
+        if not balls:
+            text(text=tr("Group undecided"), pos=(x0, 0.81), scale=0.042, align=TextNode.ALeft, fg=(0.75, 0.75, 0.75, 1))
+            continue
+        icons = list(balls) + [(8, st["eight"] and not any(on for _, on in balls))]  # 자기 공 다 넣으면 8번 차례
+        for i, (n, on) in enumerate(icons):
+            x, y = x0 + 0.035 + i * 0.08, 0.825
+            img = OnscreenImage(image=ball_texture(n), pos=(x, 0, y), scale=0.035, parent=bar)
+            img.setTransparency(TransparencyAttrib.MAlpha)
+            img.setAlphaScale(1 if on else 0.22)
+            text(text=str(n), pos=(x, y - 0.011), scale=0.028, fg=(0, 0, 0, 1 if on else 0.3))
+    t = autils.CustomOnscreenText(text="\n".join(map(tr, st["lines"])), pos=(0, 0.69), scale=0.05, parent=bar,
+                                  fg=(1, 1, 0.6, 1), bg=(0, 0, 0, 0.6), mayChange=False)
+    t.setBin("fixed", 0)
+    return bar
+
+
 def install_group_hud(tr=lambda s: s) -> None:
-    """화면 위 가운데에 내 공(솔리드/스트라이프) + 차례 안내. 사람이 한 명이면 그 사람 것만. tr = 한글 번역 (줄마다)."""
+    """상단 바 (나 vs 상대, 남은 공, 차례, 안내). pooltool HUD 는 매 프레임 글자를 새로 만들어 fps 를 깎음
+    → 보여 줄 내용이 바뀐 프레임에만 다시 그림. tr = 한글 번역."""
     from pooltool.ani.hud import PlayerStats
 
-    update = PlayerStats.update
-
     def new_update(self, game):
-        update(self, game)  # self.on_screen 을 매 프레임 지우고 다시 만듦 → 같이 붙여 두면 같이 정리됨
-        groups = player_groups(game)
-        humans = [p for p in game.players if not p.is_ai]
-        if len(humans) == 1:
-            lines = [f"My balls: {groups[humans[0].name]}"]
-        else:
-            lines = [f"{p.name} balls: {groups[p.name]}" for p in game.players]
-        up = game.active_player  # 지금 누가 치고, 나는 뭘 해야 하는지
-        if up.is_ai:
-            lines.append(f"{up.name}'s turn: please wait")
-        else:
-            lines.append("My turn: shoot" if len(humans) == 1 else f"{up.name}'s turn: shoot")
-            sc = game.shot_constraints  # 이번 샷에 먼저 해야 할 일 (안 하면 반칙이거나 막힘)
-            if str(sc.ball_in_hand) != "none":
-                lines.append("Hint: ball in hand")
-            if sc.call_shot and sc.ball_call is None:
-                lines.append("Hint: call shot")
-        # 한 덩어리 글씨 = 뒤 어두운 판도 하나 (줄마다 따로 만들면 일부 줄의 판이 안 그려짐)
-        self.on_screen.append(autils.CustomOnscreenText(text="\n".join(map(tr, lines)), pos=(0, 0.89), scale=0.065,
-                                                        fg=(1, 1, 0.6, 1), bg=(0, 0, 0, 0.6), mayChange=True))
+        from pooltool.system.datatypes import multisystem
+
+        st = hud_state(game, multisystem.active)
+        if self.on_screen and getattr(self, "_pool3d_key", None) == st:
+            return
+        self._pool3d_key = st
+        self.init()  # pooltool 오른쪽 점수 줄은 바와 겹쳐서 안 그림 (on_screen 비움 → 바도 여기 붙여 같이 정리)
+        self.on_screen.append(build_top_bar(st, tr))
 
     PlayerStats.update = new_update
 
@@ -496,10 +720,7 @@ def main() -> None:
     ap.add_argument("--warmup", action="store_true", help="물리 코드만 컴파일(캐시)하고 끝 (빌드 때 씀)")
     args, rest = ap.parse_known_args()
     if args.warmup:
-        from pooltool.evolution.event_based.simulate import simulate
-        from pooltool.system import System
-
-        simulate(System.example(), inplace=True)
+        warm_physics()
         return
     if already_running():
         return
@@ -512,6 +733,10 @@ def main() -> None:
     readable_overlays()
     default_2d_physics()
     loading_screen("물리 코드 준비 중" if not args.english else "Preparing physics")
+    stroke_while_calculating()
+    fast_ball_models()
+    prebuild_shot_animation()
+    sys.setswitchinterval(0.0005)  # 뒤 스레드(AI·샷 계산)가 GIL 을 오래 쥐어 화면 fps 가 떨어지는 것 방지 (기본 5ms)
 
     if args.no_ai:
         set_session(**manual_session(args.name))

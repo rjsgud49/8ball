@@ -38,7 +38,7 @@ KO = {
     "Sandbox": "자유 연습", "Sum to Three": "합 3",
     # HUD / 안내
     "Press 'h' to toggle help": "'h' = 도움말", "BALL IN HAND": "공 프리", "Points\n": "점수\n",
-    "Calculating shot...": "샷 계산 중...", "Compiling simulation code...": "물리 코드 준비 중...",
+    "Calculating shot...": "샷 계산 중...", "Turn": "차례", "Group undecided": "그룹 미정 (처음 넣는 공으로 정해짐)", "Compiling simulation code...": "물리 코드 준비 중...",
     "Click to continue...": "일시정지 (다른 창을 눌러서) - 게임 화면을 클릭하면 계속", "Calling shot not required for this shot.": "이번 샷은 콜샷 필요 없음.",
     "Invalid position! Balls cannot overlap.": "놓을 수 없는 자리! 공끼리 겹침.",
     "No balls are available to move.": "옮길 수 있는 공이 없음.",
