@@ -19,7 +19,9 @@ from pooltool.ai.pot.core import (
     get_potting_point,
     viable_pockets,
 )
+from pooltool.config import settings
 from pooltool.constants import pocketed
+from pooltool.evolution.engine import SimulationEngine
 from pooltool.ruleset.datatypes import BallInHandOptions
 
 STATS = Path(__file__).resolve().parent.parent / "out" / "pool3d_ai.json"
@@ -83,7 +85,8 @@ class PoolAI:
     def _try(self, system, game, ball: str, pocket: str | None, V0: float, phi: float, b: float):
         s = system.copy()
         s.cue.set_state(V0=V0, phi=phi, theta=0.0, a=0.0, b=b, cue_ball_id="cue")
-        pt.simulate(s, inplace=True)
+        # 게임과 같은 물리로 미리 쳐 봐야 예측이 실제와 맞음
+        pt.simulate(s, inplace=True, engine=SimulationEngine(is_3d=settings.gameplay.three_dimensional))
         g = copy_game(game)
         g.shot_constraints.ball_call, g.shot_constraints.pocket_call = ball, pocket
         g.process_shot(s)

@@ -337,6 +337,20 @@ def net_session(peer: "net.Peer", host: bool) -> dict:
     return dict(make=make, peer=peer)
 
 
+def default_2d_physics() -> None:
+    """3D 물리는 샷 계산이 0.1~0.5초라 '샷 계산 중'이 뜸 → 처음 한 번만 끔 (설정 메뉴에서 다시 켤 수 있음)."""
+    from pooltool.config import settings
+
+    from sim.pool3d_auth import STATE
+
+    mark = STATE.parent / "physics_default_2d"
+    if not mark.exists():
+        with settings.write() as s:
+            s.gameplay.three_dimensional = False
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ai", action="store_true", help="AI 대전으로 준비 (메뉴에서 n = 바로 시작)")
@@ -354,6 +368,7 @@ def main() -> None:
 
         pool3d_ko.install()
     fullscreen(not args.windowed)
+    default_2d_physics()
 
     if args.no_ai:
         set_session(**manual_session(args.name))
