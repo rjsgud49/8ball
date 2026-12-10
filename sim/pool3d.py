@@ -765,8 +765,46 @@ def player_groups(game) -> dict[str, str]:
     return {p.name: groups.get(p.name, "undecided") for p in game.players}
 
 
-BALL_RGB = {1: (1, 0.78, 0), 2: (0.05, 0.25, 0.85), 3: (0.85, 0.05, 0.05), 4: (0.45, 0.1, 0.65),
-            5: (1, 0.45, 0), 6: (0, 0.5, 0.2), 7: (0.5, 0.05, 0.05), 8: (0.05, 0.05, 0.05)}
+# 테이블 위 공과 상단 아이콘이 같이 씀. 빨강(3)·주황(5)·갈색(7)은 색조와 밝기가 모두 다르게
+BALL_RGB = {1: (1, 0.82, 0), 2: (0.05, 0.25, 0.85), 3: (0.88, 0.02, 0.08), 4: (0.45, 0.1, 0.65),
+            5: (1, 0.5, 0), 6: (0, 0.5, 0.2), 7: (0.38, 0.2, 0.08), 8: (0.05, 0.05, 0.05)}
+
+
+def recolor(img: np.ndarray, new) -> np.ndarray:
+    """공 텍스처 (H, W, BGR 또는 BGRA, uint8) 의 바탕색만 new (BGR, 0~1) 로. 번호판의 흰색·검정은 그대로, 경계는 섞인 비율만큼."""
+    px = img[..., :3].astype(np.float32)
+    old = px[img.shape[0] // 2, 0]  # 가운데 줄 왼쪽 끝: 솔리드·스트라이프 모두 바탕색
+    cream = np.float32([222, 246, 252])
+    reach = min(np.linalg.norm(old), np.linalg.norm(cream - old))
+    w = np.clip(1 - np.linalg.norm(px - old, axis=-1, keepdims=True) / reach, 0, 1)
+    out = img.copy()
+    out[..., :3] = np.clip(px + w * (np.float32(new) * 255 - old), 0, 255)
+    return out
+
+
+def install_ball_colors() -> None:
+    """pooltool 은 공 텍스처를 sRGB 로 읽고 화면에 되돌리지 않음 → 어두워져 주황은 빨강, 빨강은 갈색처럼 보임."""
+    from panda3d.core import Texture
+    from pooltool.objects.ball.render import BallRender
+
+    init_sphere, done = BallRender.init_sphere, set()
+
+    def new_init_sphere(self):
+        init_sphere(self)
+        name = self.model_path.stem
+        tex = self.nodes["sphere"].find_texture(name)
+        if tex is None or tex in done:  # 모델은 캐시돼서 텍스처를 판마다 같이 씀
+            return
+        done.add(tex)
+        n = int(name) if name.isdigit() else 0
+        if 1 <= n <= 15:
+            rgb = BALL_RGB[n if n <= 8 else n - 8]
+            img = np.frombuffer(tex.getRamImage(), np.uint8).reshape(tex.getYSize(), tex.getXSize(), -1)
+            tex.setRamImage(recolor(img, rgb[::-1]).tobytes())
+        tex.setFormat({Texture.F_srgb: Texture.F_rgb, Texture.F_srgb_alpha: Texture.F_rgba}.get(
+            tex.getFormat(), tex.getFormat()))
+
+    BallRender.init_sphere = new_init_sphere
 
 
 @functools.cache
@@ -985,6 +1023,7 @@ def main() -> None:
     install_rules()
     install_group_hud(tr=pool3d_ko.tr if not args.english else (lambda s: s))
     install_rematch()
+    install_ball_colors()
     tray.install()
     cue_angle.install()
     sys.argv = [sys.argv[0], *rest]
