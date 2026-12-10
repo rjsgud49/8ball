@@ -49,7 +49,10 @@ from pooltool.objects.cue.render import StrokeRecording  # noqa: E402
 from pooltool.ruleset.datatypes import Player, Ruleset  # noqa: E402
 from pooltool.system.datatypes import System  # noqa: E402
 
+from sim import pool3d_cue as cue_angle  # noqa: E402
 from sim import pool3d_net as net  # noqa: E402
+from sim import pool3d_options as options  # noqa: E402
+from sim import pool3d_tray as tray  # noqa: E402
 from sim.pool3d_ai import PoolAI, on_table  # noqa: E402
 
 TABLE_8BALL = "7 Ft Showood"
@@ -261,11 +264,27 @@ def stroke_while_calculating() -> None:
     CalculateMode.enter, CalculateMode.calculate_view_task, CalculateMode.exit = new_enter, new_view, new_exit
 
 
-def loading_screen(text: str = "물리 코드 준비 중") -> None:
-    """창이 뜨자마자 물리 코드 컴파일을 뒤에서 시작하고, 끝날 때까지 메뉴를 덮는 로딩 화면 (클릭 막음).
-    pooltool 은 게임 들어갈 때 화면을 멈춘 채 컴파일 → 그때쯤엔 이미 끝나 있어 바로 시작."""
-    import time
+def count_physics_loads() -> list[int]:
+    """[준비된 물리 함수 수, 전체 수]. 컴파일이든 캐시에서 읽기든 함수마다 numba 가 load_overload 를 한 번 부름."""
+    from numba.core.caching import Cache
 
+    # shortcut: 전체 수는 pooltool 1.0.0 에서 잰 값 (캐시 있음 51, 없음 119). pooltool 을 올리면 다시 재기 (틀려도 막대만 부정확)
+    n, load = [0, 51], Cache.load_overload
+
+    def load_overload(self, *a):
+        got = load(self, *a)
+        n[0] += 1
+        if got is None:
+            n[1] = 119
+        return got
+
+    Cache.load_overload = load_overload
+    return n
+
+
+def loading_screen() -> None:
+    """창이 뜨자마자 물리 코드 컴파일을 뒤에서 시작하고, 끝날 때까지 메뉴를 덮는 로딩 막대 (클릭 막음).
+    pooltool 은 게임 들어갈 때 화면을 멈춘 채 컴파일 → 그때쯤엔 이미 끝나 있어 바로 시작."""
     from direct.gui.DirectGui import DirectFrame
     from pooltool.ani import tasks
 
@@ -273,22 +292,28 @@ def loading_screen(text: str = "물리 코드 준비 중") -> None:
 
     def new_init(self, *a, **k):
         init(self, *a, **k)
-        done, t0 = [], time.time()
-        th = threading.Thread(target=lambda: (warm_physics(), done.append(1)), daemon=True)
+        n, shown = count_physics_loads(), [0.0]
+        th = threading.Thread(target=warm_physics, daemon=True)
         th.start()
         # 화면 전체를 덮는 프레임 (state normal → 아래 메뉴 버튼 클릭이 안 먹힘)
         f = DirectFrame(parent=Global.aspect2d, frameColor=(0.02, 0.06, 0.04, 1), frameSize=(-5, 5, -1, 1),
                         state="normal", sortOrder=1000)
-        label = autils.CustomOnscreenText(text="", pos=(0, 0), scale=0.08, fg=(1, 1, 1, 1), parent=Global.aspect2d,
-                                          mayChange=True, sort=1001)
-        f.setBin("gui-popup", 1000); label.setBin("gui-popup", 1001)
+        f.setBin("gui-popup", 1000)
+        back = DirectFrame(parent=f, frameColor=(1, 1, 1, 0.15), frameSize=(0, 1.4, -0.02, 0.02), pos=(-0.7, 0, 0))
+        back.setBin("gui-popup", 1001)
+        bar = DirectFrame(parent=f, frameColor=(0.3, 0.95, 0.4, 1), frameSize=(0, 1.4, -0.02, 0.02), pos=(-0.7, 0, 0))
+        bar.setBin("gui-popup", 1002)
+        label = autils.CustomOnscreenText(text="", pos=(0, 0.06), scale=0.06, fg=(1, 1, 1, 1), parent=f, mayChange=True)
+        label.setBin("gui-popup", 1002)
 
         def tick(task):
-            if done or not th.is_alive():
-                f.destroy(); label.destroy()
+            goal = min(n[0] / n[1], 0.99) if th.is_alive() else 1.0
+            shown[0] += max(goal - shown[0], 0) * 0.2  # 뚝뚝 끊기지 않게 따라감, 뒤로는 안 감
+            if goal == 1 and shown[0] > 0.99:
+                f.destroy()
                 return task.done
-            s = int(time.time() - t0)
-            label.setText(f"{text}{'.' * (s % 4)}\n\n{s}초  (처음 한 번만 최대 1분 걸려요)")
+            bar.setSx(max(shown[0], 0.001))
+            label.setText(f"{shown[0]:.0%}")
             return task.cont
 
         tasks.add(tick, "pool3d_loading")
@@ -296,22 +321,25 @@ def loading_screen(text: str = "물리 코드 준비 중") -> None:
     Game.__init__ = new_init
 
 
-def fullscreen(on: bool = True) -> None:
-    """테두리 없는 창을 화면 크기로 (Panda 진짜 전체화면은 해상도 전환 + pooltool 이 꺼 둠)."""
-    if not on:
-        return
+def setup_window(windowed: bool) -> None:
+    """저장된 화면 모드로 창을 엶. 전체화면 = 테두리 없는 창을 화면 크기로 (Panda 진짜 전체화면은 해상도 전환 + pooltool 이 꺼 둠)."""
     import ctypes
 
     from panda3d.core import loadPrcFileData
 
-    u = ctypes.windll.user32
-    u.SetProcessDPIAware()  # 배율 125% 등에서도 실제 픽셀 크기
-    w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
-    loadPrcFileData("pool3d", f"win-size {w} {h}\nwin-origin 0 0\nundecorated #t")
-    # pooltool window_task 는 창을 16:10 으로 되돌림 → 전체화면에선 비율 고정 없이 포커스 확인만
+    ctypes.windll.user32.SetProcessDPIAware()  # 배율 125% 등에서도 실제 픽셀 크기
+    if windowed and options.O["display"] == "full":
+        options.O["display"] = "1280x800"
+    x, y, w, h = options.window_rect(options.O["display"])
+    loadPrcFileData("pool3d", f"win-size {w} {h}\nwin-origin {x} {y}\nundecorated {int(options.O['display'] == 'full')}")
     win_task = animate.window_task
 
     def window_task(win=None):
+        if win is not None:
+            Global.base.windowEvent(win)  # pooltool 이 이 처리를 덮어씀 → 창 X 로 닫기, 크기 바뀔 때 화면 비율
+        if options.O["display"] != "full":
+            return win_task(win)
+        # pooltool 은 창을 16:10 으로 되돌림 → 전체화면에선 비율 고정 없이 포커스 확인만
         ratio = settings.system.aspect_ratio
         settings.system.aspect_ratio = Global.base.win.getXSize() / max(1, Global.base.win.getYSize())
         try:
@@ -334,6 +362,99 @@ def readable_overlays() -> None:
         self.title.resetFrameSize()
 
     autils.TextOverlay.__init__ = new_init
+
+
+PAUSE = {"want": False, "open": False, "hidden": [], "playing": False}
+
+
+def mode_before_pause() -> Mode:
+    """멈추기 전 모드. 키를 누르고 있는 동안만 쓰는 모드(스트로크, 콜샷, 공 옮기기...)로는 못 돌아가서 조준/재생으로."""
+    from pooltool.system.datatypes import multisystem
+
+    last = Global.mode_mgr.last_mode
+    if last in (Mode.aim, Mode.view, Mode.shot, Mode.calculate, Mode.game_over):
+        return last
+    return Mode.shot if len(multisystem.active.events) else Mode.aim
+
+
+def open_pause() -> None:
+    """Esc: 게임을 멈추고 설정창 (pool3d_pause). 멈춤은 pooltool 의 창 비활성 모드(purgatory)를 같이 씀."""
+    from pooltool.ani.menu import MenuRegistry
+    from pooltool.ani.playback import PlaybackState
+    from pooltool.ani.scene import visual
+
+    pb = visual.playback if Global.mode_mgr.mode == Mode.shot else None
+    playing = pb is not None and pb.state is PlaybackState.PLAYING
+    if playing:
+        pb.pause()
+    hidden = [n for n in Global.aspect2d.getChildren() if not n.isHidden()]  # HUD 가 설정창과 겹치지 않게
+    for n in hidden:
+        n.hide()
+    PAUSE.update(want=False, open=True, hidden=hidden, playing=playing)
+    Global.mode_mgr.change_mode(Mode.purgatory)
+    Global.mode_mgr.modes[Mode.purgatory].dim_overlay.hide()
+    Global.base.accept("escape", resume_game)  # 모드가 바뀌면 pooltool 이 알아서 지움
+    MenuRegistry.show_menu("pool3d_pause")
+
+
+def close_pause() -> None:
+    from pooltool.ani.menu import MenuRegistry
+
+    MenuRegistry.hide_all()
+    for n in PAUSE["hidden"]:
+        if not n.isEmpty():
+            n.show()
+    PAUSE.update(want=False, open=False, hidden=[])
+
+
+def resume_game() -> None:
+    from pooltool.ani.scene import visual
+
+    close_pause()
+    if PAUSE["playing"]:
+        visual.playback.play()
+    Global.mode_mgr.change_mode(mode_before_pause())
+
+
+def leave_game() -> None:
+    close_pause()
+    if SESSION["peer"] is not None:
+        SESSION["peer"].close()  # 상대가 "기다리는 중" 에 계속 머물지 않게
+    Global.base.messenger.send("close-scene")
+    Global.mode_mgr.change_mode(Mode.menu)
+
+
+def install_pause() -> None:
+    """Esc = 설정창. 다른 창을 누르면 문구 없이 어둡게만 하고 멈췄다가, 창이 다시 앞으로 오면 바로 이어서."""
+    from pooltool.ani.modes.datatypes import BaseMode
+    from pooltool.ani.modes.purgatory import PurgatoryMode
+
+    init, task, shared = PurgatoryMode.__init__, PurgatoryMode.purgatory_task, BaseMode.shared_task
+
+    def new_init(self, scene):
+        init(self, scene)
+        self.dim_overlay.title.hide()
+
+    def purgatory_task(self, t):
+        self.keymap[Action.regain_control] = False
+        if not PAUSE["open"] and Global.base.win.get_properties().foreground:
+            Global.mode_mgr.change_mode(mode_before_pause())
+            return t.done
+        return task(self, t)
+
+    def shared_task(self, t):
+        peer = SESSION["peer"]
+        if self.keymap.get(Action.quit) and not (peer is not None and peer.closed):  # 끊긴 대전은 바로 메뉴로
+            self.keymap[Action.quit] = False
+            PAUSE["want"] = True
+        # 샷 계산 중에 멈추면 돌아올 때 계산을 또 함 → 공이 구르기 시작하면 멈춤
+        if PAUSE["want"] and self.name not in (Mode.calculate, Mode.purgatory, Mode.menu):
+            open_pause()
+            return t.cont
+        return shared(self, t)
+
+    PurgatoryMode.__init__, PurgatoryMode.purgatory_task = new_init, purgatory_task
+    BaseMode.shared_task = shared_task
 
 
 def no_pause_on_opponent_turn() -> None:
@@ -667,7 +788,7 @@ def ball_texture(n: int):
 
 
 def hud_state(game, system) -> dict:
-    """상단 바에 그릴 것: 선수(왼쪽 = 나), 그룹, 남은 공, 차례, 안내 줄. 같으면 다시 안 그림."""
+    """상단 바에 그릴 것: 선수(왼쪽 = 나), 그룹, 남은 공, 차례. 같으면 다시 안 그림."""
     groups = player_groups(game)
     humans = [p for p in game.players if not p.is_ai]
     players = sorted(game.players, key=lambda p: p.is_ai) if len(humans) == 1 else list(game.players)
@@ -685,60 +806,51 @@ def hud_state(game, system) -> dict:
         nums = range(1, 8) if g == "solids" else range(9, 16) if g == "stripes" else ()
         sides.append((p.name, g, tuple((n, remains(str(n))) for n in nums), p is game.active_player,
                       game.score[p.name]))
-    up = game.active_player
-    lines = []
-    if len(system.events):  # 공이 굴러가는 중 = 할 일 없음
-        pass
-    elif up.is_ai:
-        lines.append(f"{up.name}'s turn: please wait")
-    else:
-        lines.append("My turn: shoot" if len(humans) == 1 else f"{up.name}'s turn: shoot")
-        sc = game.shot_constraints
-        if str(sc.ball_in_hand) != "none":
-            lines.append("Hint: ball behind line" if str(sc.ball_in_hand) == "behind_line" else "Hint: ball in hand")
-        if sc.call_shot and sc.ball_call is None:
-            lines.append("Hint: call shot")
-    return dict(sides=tuple(sides), lines=tuple(lines), eight=remains("8"))
+    return dict(sides=tuple(sides), eight=remains("8"))
 
 
 def build_top_bar(st: dict, tr=lambda s: s):
-    """일반 8볼 게임처럼 위쪽에 [나 | 점수 | 상대], 각자 남은 공 아이콘 (넣은 공은 흐리게), 차례인 쪽은 초록 테두리."""
+    """위쪽에 한 줄로 [나 | 상대]: 이름, 남은 공 아이콘 (넣은 공은 흐리게), 점수. 차례인 쪽은 초록 테두리."""
     from direct.gui.DirectGui import DirectFrame
     from direct.gui.OnscreenImage import OnscreenImage
-    from panda3d.core import NodePath, TextNode, TransparencyAttrib
+    from panda3d.core import TextNode, TransparencyAttrib
 
     bar = Global.aspect2d.attachNewNode("pool3d_top_bar")
     text = lambda **k: autils.CustomOnscreenText(parent=bar, mayChange=False, **k)  # noqa: E731
+    y, w, h, name_w = 0.945, 0.42, 0.034, 0.31
     for side, (name, group, balls, active, score) in zip((-1, 1), st["sides"]):
-        cx, w = side * 0.63, 0.5
+        cx = side * 0.45
         if active:  # 테두리 = 조금 큰 밝은 판 뒤에 깔기
-            DirectFrame(parent=bar, frameColor=(0.3, 0.95, 0.4, 0.9), frameSize=(-w - 0.012, w + 0.012, -0.112, 0.112),
-                        pos=(cx, 0, 0.86))
+            DirectFrame(parent=bar, frameColor=(0.3, 0.95, 0.4, 0.9), pos=(cx, 0, y),
+                        frameSize=(-w - 0.006, w + 0.006, -h - 0.006, h + 0.006))
         DirectFrame(parent=bar, frameColor=(0.05, 0.2, 0.1, 0.92) if active else (0, 0, 0, 0.6),
-                    frameSize=(-w, w, -0.1, 0.1), pos=(cx, 0, 0.86))
-        x0 = cx - w + 0.05
-        text(text=name + ("   ◀ " + tr("Turn") if active else ""), pos=(x0, 0.895), scale=0.05, align=TextNode.ALeft,
-             fg=(1, 1, 1, 1) if active else (0.8, 0.8, 0.8, 1))
-        text(text=str(score), pos=(cx + w - 0.05, 0.895), scale=0.05, align=TextNode.ARight, fg=(1, 0.9, 0.4, 1))
+                    frameSize=(-w, w, -h, h), pos=(cx, 0, y))
+        x0 = cx - w + 0.025
+        label = dict(text=name, pos=(x0, y - 0.011), align=TextNode.ALeft,
+                     fg=(1, 1, 1, 1) if active else (0.8, 0.8, 0.8, 1))
+        t = text(scale=0.036, **label)
+        a, b = t.getTightBounds()
+        if b.x - a.x > name_w:  # 긴 이름은 공 아이콘과 안 겹치게 작게
+            t.destroy()
+            text(scale=0.036 * name_w / (b.x - a.x), **label)
+        text(text=str(score), pos=(cx + w - 0.02, y - 0.011), scale=0.036, align=TextNode.ARight, fg=(1, 0.9, 0.4, 1))
+        x0 += name_w + 0.015
         if not balls:
-            text(text=tr("Group undecided"), pos=(x0, 0.81), scale=0.042, align=TextNode.ALeft, fg=(0.75, 0.75, 0.75, 1))
+            text(text=tr("Group undecided"), pos=(x0, y - 0.01), scale=0.032, align=TextNode.ALeft,
+                 fg=(0.75, 0.75, 0.75, 1))
             continue
         icons = list(balls) + [(8, st["eight"] and not any(on for _, on in balls))]  # 자기 공 다 넣으면 8번 차례
         for i, (n, on) in enumerate(icons):
-            x, y = x0 + 0.035 + i * 0.08, 0.825
-            img = OnscreenImage(image=ball_texture(n), pos=(x, 0, y), scale=0.035, parent=bar)
+            x = x0 + 0.024 + i * 0.052
+            img = OnscreenImage(image=ball_texture(n), pos=(x, 0, y), scale=0.024, parent=bar)
             img.setTransparency(TransparencyAttrib.MAlpha)
             img.setAlphaScale(1 if on else 0.22)
-            text(text=str(n), pos=(x, y - 0.011), scale=0.028, fg=(0, 0, 0, 1 if on else 0.3))
-    if st["lines"]:
-        t = autils.CustomOnscreenText(text="\n".join(map(tr, st["lines"])), pos=(0, 0.69), scale=0.05, parent=bar,
-                                      fg=(1, 1, 0.6, 1), bg=(0, 0, 0, 0.6), mayChange=False)
-        t.setBin("fixed", 0)
+            text(text=str(n), pos=(x, y - 0.007), scale=0.02, fg=(0, 0, 0, 1 if on else 0.3))
     return bar
 
 
 def install_group_hud(tr=lambda s: s) -> None:
-    """상단 바 (나 vs 상대, 남은 공, 차례, 안내). pooltool HUD 는 매 프레임 글자를 새로 만들어 fps 를 깎음
+    """상단 바 (나 vs 상대, 남은 공, 차례). pooltool HUD 는 매 프레임 글자를 새로 만들어 fps 를 깎음
     → 보여 줄 내용이 바뀐 프레임에만 다시 그림. tr = 한글 번역."""
     from pooltool.ani.hud import PlayerStats
 
@@ -833,12 +945,15 @@ def main() -> None:
         from sim import pool3d_ko
 
         pool3d_ko.install()
-    fullscreen(not args.windowed)
+    options.load()
+    options.apply_sensitivity()
+    setup_window(args.windowed)
     no_pause_on_opponent_turn()
     readable_overlays()
+    install_pause()
     default_2d_physics()
     default_60fps()
-    loading_screen("물리 코드 준비 중" if not args.english else "Preparing physics")
+    loading_screen()
     stroke_while_calculating()
     fast_stroke_power()
     fast_ball_models()
@@ -864,11 +979,14 @@ def main() -> None:
         ai=lambda name, noise: play(**ai_session(name, noise)),
         manual=lambda name: play(**manual_session(name)),
         net=lambda peer, host: play(**net_session(peer, host)),
+        resume=resume_game, leave=leave_game, ball_icon=ball_texture,
     ))
     install_players()
     install_rules()
     install_group_hud(tr=pool3d_ko.tr if not args.english else (lambda s: s))
     install_rematch()
+    tray.install()
+    cue_angle.install()
     sys.argv = [sys.argv[0], *rest]
     run()
 

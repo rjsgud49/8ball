@@ -51,7 +51,7 @@ python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미�
   마우스 조준·클릭으로 치기, 휠/1~0 파워, W/S 밀어/끌어, A/D 옆회전, R 새 게임. 간이 8볼 규칙(파울 → 공 프리, 8번 일찍 넣으면 패배).
 - **3D 당구** (`sim/pool3d.py`): 오픈소스 [pooltool](https://github.com/ekiefl/pooltool) (Apache 2.0) 8볼 + 한글 + AI 상대 + 1:1 네트워크 대전.
   `python -m venv .venv; .venv\Scripts\pip install pooltool-billiards --extra-index-url https://archive.panda3d.org/` →
-  `.venv\Scripts\python sim/pool3d.py` (전체화면, 게임 안 메뉴: AI 대전 · 친구와 대전(방 만들기/IP 참가) · 같은 PC 2인 · 계정(로그인/가입/닉네임). `--windowed` = 창 모드). 게임 끝나면 R = 다시 하기, Esc = 메뉴.
+  `.venv\Scripts\python sim/pool3d.py` (전체화면, 게임 안 메뉴: AI 대전 · 친구와 대전(방 만들기/IP 참가) · 같은 PC 2인, 오른쪽 위 닉네임 = 계정(로그인/가입/닉네임), 아래 = 룰 · 설정 · 종료. `--windowed` = 창 모드). 게임 끝나면 R = 다시 하기, Esc = 메뉴. 게임 중 Esc = 설정창(감도 · 소리 · 화면).
   AI(`sim/pool3d_ai.py`)는 후보 샷을 pooltool 물리+규칙으로 미리 쳐 보고 고르며, 실제 결과를 `out/pool3d_ai.json` 에 쌓아 학습.
   네트워크(`sim/pool3d_net.py`)는 서버 없이 TCP 50555, 샷마다 큐 값 + 공 위치 전송. 한글은 `sim/pool3d_ko.py`.
   EXE: `.venv\Scripts\python -m PyInstaller --noconfirm --name pool3d --windowed --distpath dist3d --workpath build3d --specpath build3d --paths . --collect-all pooltool --collect-all panda3d --collect-all direct --collect-all simplepbr --collect-all gltf --collect-all numba --collect-all llvmlite --hidden-import sim.pool3d_ko --hidden-import sim.pool3d_ai --hidden-import sim.pool3d_net --hidden-import sim.pool3d_auth --hidden-import sim.pool3d_menu sim/pool3d.py` → `dist3d/pool3d/` (약 460MB, zip 약 200MB).

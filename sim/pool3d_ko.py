@@ -38,18 +38,18 @@ KO = {
     "Sandbox": "자유 연습", "Sum to Three": "합 3",
     # HUD / 안내
     "Press 'h' to toggle help": "'h' = 도움말", "BALL IN HAND": "공 프리", "Points\n": "점수\n",
-    "Calculating shot...": "샷 계산 중...", "Turn": "차례", "Group undecided": "그룹 미정 (처음 넣는 공으로 정해짐)", "Compiling simulation code...": "물리 코드 준비 중...",
-    "Click to continue...": "일시정지 (다른 창을 눌러서) - 게임 화면을 클릭하면 계속", "Calling shot not required for this shot.": "이번 샷은 콜샷 필요 없음.",
+    "Calculating shot...": "샷 계산 중...", "Group undecided": "그룹 미정", "Compiling simulation code...": "로딩 중...",
+    "Calling shot not required for this shot.": "이번 샷은 콜샷 필요 없음.",
     "Invalid position! Balls cannot overlap.": "놓을 수 없는 자리! (다른 공과 겹침, 테이블 밖, 또는 헤드라인 앞)",
     "No balls are available to move.": "옮길 수 있는 공이 없음.",
     "Release key with moused hovered over desired save slot": "원하는 저장 칸 위에서 키를 떼세요",
     'Shot must be called. Hold "c" to call your shot.': '콜샷 필요: "c" 를 누른 채 공과 포켓 지정.',
     "AI thinking...": "AI 생각 중...",
     "R = play again   Esc = menu": "R = 다시 하기   Esc = 메뉴",
-    "Waiting for opponent...": "상대 차례: 기다리는 중...",
+    "Waiting for opponent...": "상대를 기다리는 중...",
     "Opponent disconnected. Esc = menu": "상대 연결이 끊어졌습니다. Esc = 메뉴",
     # 도움말 (h)
-    "Exit": "나가기", "Leave - [escape]": "나가기 - [esc]",
+    "Exit": "나가기", "Leave - [escape]": "설정 · 나가기 - [esc]",
     "Camera controls": "카메라", "Rotate - [mouse]": "회전 - [마우스]", "Pan - [hold v + mouse]": "이동 - [v 누른 채 마우스]",
     "Zoom - [hold left-click + mouse]": "확대 - [왼쪽 클릭 누른 채 마우스]",
     "Aim controls": "조준", "Enter aim mode - [a]": "조준 모드 - [a]",
@@ -94,12 +94,6 @@ PATTERNS = [  # (정규식, 바꿀 형식) — 게임 로그의 f-string 메시�
     (r"Frame (\d+)", "프레임 {0}"),
     (r"My balls: (\w+)", "내 공: {0}"),
     (r"(.+) balls: (\w+)", "{0} 공: {1}"),
-    (r"Hint: ball in hand", "공 프리: g 누른 채 마우스로 흰 공 옮기고 클릭 (원하면)"),
-    (r"Hint: ball behind line", "공 프리 (헤드라인 뒤쪽만, 너머에 있는 공을 먼저 맞혀야 함): g 누른 채 흰 공 옮기고 클릭"),
-    (r"Hint: call shot", "콜샷 필요: c 누른 채 넣을 공 클릭 → 포켓 클릭, 그다음 치기"),
-    (r"My turn: shoot", "내 차례 - 마우스로 조준, s 누른 채 마우스 아래→위로 치기 (h = 도움말)"),
-    (r"(.+)'s turn: please wait", "{0} 차례 - 끝날 때까지 지켜보세요"),
-    (r"(.+)'s turn: shoot", "{0} 차례 - 마우스로 조준, s 누른 채 마우스 아래→위로 치기 (h = 도움말)"),
 ]
 
 

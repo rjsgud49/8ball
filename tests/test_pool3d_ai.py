@@ -36,6 +36,12 @@ def test_copy_game_is_independent():
 
 
 def test_ai_vs_ai_legal_game_and_learning(tmp_path):
+    import random
+
+    import numpy as np
+
+    random.seed(0)  # 랙 고정: 무작위 랙이면 8번이 일찍 들어가 3개를 못 채울 때가 있음
+    np.random.seed(0)
     ai = PoolAI(noise_deg=0.3, path=tmp_path / "ai.json", seed=0)
     game, system = new_game(ai, ai)
     made = 0
@@ -65,8 +71,6 @@ def test_player_groups_remembered():
     assert player_groups(game) == {"P0": "stripes", "P1": "solids"}
     assert tr("My balls: solids") == "내 공: 솔리드(1~7)"
     assert tr("P1 balls: stripes") == "P1 공: 스트라이프(9~15)"
-    assert tr("My turn: shoot").startswith("내 차례 - ")
-    assert tr("AI's turn: please wait") == "AI 차례 - 끝날 때까지 지켜보세요"
 
 
 def test_hud_state_me_left_and_remaining_balls():

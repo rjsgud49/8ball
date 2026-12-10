@@ -48,3 +48,38 @@ def test_guest_name_default_and_saved():
     assert M.my_name() == "철수"
     M.S.acct = Account("a@b.c", "계정닉", True, "t", "r")
     assert M.my_name() == "계정닉"  # 로그인하면 계정 닉네임
+
+
+def test_options_saved_and_bad_values_ignored(tmp_path, monkeypatch):
+    import pooltool.ani.camera._camera as cam
+    import pooltool.ani.constants as c
+
+    from sim import pool3d_options as o
+
+    monkeypatch.setattr(o, "PATH", tmp_path / "options.json")
+    monkeypatch.setattr(o, "O", {"aim": 1.0, "stroke": 1.0, "display": "full"})
+    o.PATH.write_text('{"aim": 99, "stroke": 0.5, "display": "bogus"}', encoding="utf-8")
+    o.load()
+    assert o.O == {"aim": o.SENS[1], "stroke": 0.5, "display": "full"}
+    o.apply_sensitivity()
+    o.apply_sensitivity()  # 여러 번 불러도 곱해지지 않음
+    assert cam.rotate_sensitivity_x == c.rotate_sensitivity_x * o.SENS[1]
+    o.save()
+    o.O.update(aim=1.0, stroke=1.0)
+    o.load()
+    assert o.O["stroke"] == 0.5
+    o.O.update(aim=1.0, stroke=1.0)
+    o.apply_sensitivity()
+    o.PATH.write_text("[]", encoding="utf-8")
+    o.load()  # 깨진 파일이어도 안 죽음
+
+
+def test_main_menu_lines():
+    rules = {k: v[1][0][0] for k, v in M.RULE_CHOICES.items()}
+    assert M.rules_summary(rules) == "기본 규칙"
+    assert M.rules_summary({k: v[1][-1][0] for k, v in M.RULE_CHOICES.items()}).endswith("외 3개")
+    assert M.rules_summary(rules | {"call_shot": False, "cloth": "fast"}) == "콜샷 끔 · 당구대 천 빠름"
+    M.S.auth, M.S.acct = FakeAuth(), Account("a@b.c", "닉", True, "t", "r")
+    assert M.account_button() == "닉"  # 이메일은 메인 화면에 안 보임
+    M.S.acct = None
+    assert "로그인" in M.account_button()

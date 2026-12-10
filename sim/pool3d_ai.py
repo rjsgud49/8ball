@@ -25,6 +25,8 @@ from pooltool.evolution.engine import SimulationEngine
 from pooltool.ruleset.datatypes import BallInHandOptions
 from pooltool.ruleset.utils import head_string
 
+from sim.pool3d_cue import min_elevation
+
 STATS = Path(__file__).resolve().parent.parent / "out" / "pool3d_ai.json"
 SPEEDS = (1.5, 2.5, 4.0)   # 큐 속도 (m/s)
 SPINS = (0.0, -0.3, 0.3)   # 당점 높이 b (끌어/밀어)
@@ -85,7 +87,7 @@ class PoolAI:
     # --- 판단 ---
     def _try(self, system, game, ball: str, pocket: str | None, V0: float, phi: float, b: float):
         s = system.copy()
-        s.cue.set_state(V0=V0, phi=phi, theta=0.0, a=0.0, b=b, cue_ball_id="cue")
+        s.cue.set_state(V0=V0, phi=phi, theta=min_elevation(s, phi, b), a=0.0, b=b, cue_ball_id="cue")
         # 게임과 같은 물리로 미리 쳐 봐야 예측이 실제와 맞음
         pt.simulate(s, inplace=True, engine=SimulationEngine(is_3d=settings.gameplay.three_dimensional))
         g = copy_game(game)
@@ -133,7 +135,7 @@ class PoolAI:
             # 7 m/s 면 3D 물리에서 공이 자주 테이블 밖으로 튐 → 5.5
             ids = [b for b in system.balls if b != "cue" and on_table(system, b)]
             head = min(ids, key=lambda b: np.hypot(*(system.balls[b].xyz[:2] - system.balls["cue"].xyz[:2])))
-            return Decision(self._noisy(5.5, pt.aim.at_ball(system, head), 0.0), None, None, None, None, "break")
+            return Decision(self._noisy(system, 5.5, pt.aim.at_ball(system, head), 0.0), None, None, None, None, "break")
         if cons.ball_in_hand in (BallInHandOptions.ANYWHERE, BallInHandOptions.BEHIND_LINE):
             cue_xy = self._place(system, game)
             if cue_xy is not None:
@@ -176,10 +178,10 @@ class PoolAI:
                         best = (value, V0, phi, b, bid, pid, cat)
         if best is not None:
             _, V0, phi, b, bid, pid, cat = best
-            return Decision(self._noisy(V0, phi, b), bid, pid, cue_xy, cat, f"{bid} -> {pid}")
+            return Decision(self._noisy(system, V0, phi, b), bid, pid, cue_xy, cat, f"{bid} -> {pid}")
         if fallback is not None:  # 넣는 샷은 없지만 반칙 아님
             V0, phi, b, bid, pid = fallback
-            return Decision(self._noisy(V0, phi, b), bid, pid, cue_xy, None, "safety")
+            return Decision(self._noisy(system, V0, phi, b), bid, pid, cue_xy, None, "safety")
         return self.fallback(system, game, ids, cue_xy)
 
     def fallback(self, system, game, ids: list[str] | None = None, cue_xy=None) -> Decision:
@@ -188,9 +190,9 @@ class PoolAI:
         ids = ids or self._targets(system, game) or [b for b in system.balls
                                                      if b != system.cue.cue_ball_id and on_table(system, b)]
         bid = min(ids, key=lambda b: np.hypot(*(system.balls[b].xyz[:2] - cue)))
-        return Decision(self._noisy(2.0, pt.aim.at_ball(system, bid), 0.0), bid, next(iter(system.table.pockets), None),
+        return Decision(self._noisy(system, 2.0, pt.aim.at_ball(system, bid), 0.0), bid, next(iter(system.table.pockets), None),
                         cue_xy, None, "hit something")
 
-    def _noisy(self, V0: float, phi: float, b: float):
-        return pt.ai.action.Action(V0=float(V0 * (1 + self.rng.normal(0, 0.03))),
-                                   phi=float(phi + self.rng.normal(0, self.noise)), theta=0.0, a=0.0, b=float(b))
+    def _noisy(self, system, V0: float, phi: float, b: float):
+        V0, phi = float(V0 * (1 + self.rng.normal(0, 0.03))), float(phi + self.rng.normal(0, self.noise))
+        return pt.ai.action.Action(V0=V0, phi=phi, theta=min_elevation(system, phi, b), a=0.0, b=float(b))

@@ -23,6 +23,7 @@ from pooltool.ani.menu._datatypes import (
 from pooltool.ani.menu._registry import MenuNavigator
 
 from sim import pool3d_net as net
+from sim import pool3d_options as options
 from sim.pool3d_auth import STATE, Auth, AuthError, api_key
 
 LEVELS = {"쉬움": 1.5, "보통": 0.5, "어려움": 0.2}
@@ -48,9 +49,19 @@ def load_rules() -> dict:
     return rules
 
 
+def rules_summary(rules: dict) -> str:
+    """메인 메뉴에 보일 한 줄: 기본과 다른 것만."""
+    changed = [f"{name} {dict(choices)[rules[k]].split(' (')[0]}" for k, (name, choices) in RULE_CHOICES.items()
+               if rules[k] != choices[0][0]]
+    more = f" 외 {len(changed) - 2}개" if len(changed) > 2 else ""  # 한 줄에 두 개까지만 들어감
+    return " · ".join(changed[:2]) + more or "기본 규칙"
+
+
 def save_rules(rules: dict) -> None:
     RULES_PATH.parent.mkdir(parents=True, exist_ok=True)
     RULES_PATH.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
+
+
 GUEST = STATE.parent / "guest_name.txt"
 
 S = SimpleNamespace(auth=None, acct=None, msg="", start=None, host=None, busy=False)
@@ -112,6 +123,15 @@ def account_line() -> str:
     return f"{S.acct.email}: 이메일 인증 전 (계정 메뉴에서 '인증 확인')"
 
 
+def account_button() -> str:
+    """메인 메뉴 오른쪽 위 (이메일은 계정 화면에서만)."""
+    if S.auth is None:
+        return my_name()
+    if S.acct is None:
+        return f"{my_name()} (게스트) · 로그인"
+    return my_name() + ("" if S.acct.verified else " · 이메일 인증 필요")
+
+
 def net_auth():
     """(token, verify) — 계정 기능이 켜져 있으면 인증된 계정만 멀티 가능. 안 되면 PermissionError."""
     if S.auth is None:
@@ -133,73 +153,302 @@ def _input(name: str, initial: str = "", hide: bool = False, on_enter=None) -> M
             on_enter(text.strip())
         return text
 
-    m = MenuInput.create(name=name, initial_value=initial, command=cmd, width=14)
+    m = MenuInput.create(name=name, initial_value=initial, command=cmd, width=19)
     if hide:
         m.direct_entry["obscured"] = 1
     return m
 
 
-def _btn(text: str, command) -> MenuButton:
-    return MenuButton.create(text=text, command=command, description="")
+WHITE, DIM, GREEN = (1, 1, 1, 1), (0.72, 0.78, 0.75, 1), (0.36, 0.9, 0.48, 1)
+ROW, GAP, LEFT, RIGHT = 0.095, 0.012, -0.9, 0.9  # 줄 높이, 줄 사이, 판 안쪽 좌우
+
+
+def _btn(text: str, command, w: float = RIGHT - LEFT, h: float = ROW, scale: float = 0.048, primary: bool = False,
+         center: bool = False, plain: bool = False) -> MenuButton:
+    """납작한 버튼 (왼쪽 가운데가 기준점). 마우스를 올리면 초록."""
+    from direct.gui import DirectGuiGlobals as DGG
+    from direct.gui.DirectGui import DirectButton
+    from panda3d.core import TextNode
+    from pooltool.ani.fonts import load_font
+
+    base = (0.13, 0.5, 0.25, 1) if primary else (1, 1, 1, 0) if plain else (1, 1, 1, 0.07)
+    hover = (0.18, 0.62, 0.32, 1)
+    b = DirectButton(text=text, command=command, relief=DGG.FLAT, frameSize=(0, w, -h / 2, h / 2),
+                     frameColor=(base, (0.1, 0.4, 0.2, 1), hover, base), text_scale=scale, text_fg=WHITE,
+                     text_align=TextNode.ACenter if center else TextNode.ALeft, text_font=load_font("LABTSECW"),
+                     text_pos=(w / 2 if center else 0.035, -0.3 * scale))
+    return MenuButton(text=text, command=command, description="", button=b)
+
+
+class _Widgets:
+    """메뉴가 닫힐 때 같이 지울 것들."""
+
+    def __init__(self, *widgets) -> None:
+        self.widgets = widgets
+
+    def cleanup(self) -> None:
+        for w in self.widgets:
+            w.destroy()
 
 
 class _Menu(BaseMenu):
+    """어두운 판에 위에서부터 한 줄씩 (self.y = 다음 줄의 위쪽). 스크롤 없음."""
     title_text = ""
+    frame = (-1, 1, -0.86, 0.86)
+    panel = (0.03, 0.07, 0.055, 0.88)
 
     def __init__(self) -> None:
         super().__init__()
         self.inputs: dict[str, MenuInput] = {}
-        # 스크롤 없이: 캔버스를 상자 크기(1.1)와 같게 하고 스크롤바 숨김 (메뉴는 9줄 이내로)
-        self.area["frameSize"] = (-1, 1, -0.8, 0.3)
-        self.area["canvasSize"] = (-1, 1, -0.15, 0.95)
+        self.area["frameSize"] = self.area["canvasSize"] = self.frame
+        self.area["frameColor"] = self.panel
         self.area.verticalScroll.hide()
+        self.y = self.frame[3]
+
+    def _create_backdrop(self) -> None:
+        _dark_backdrop(self)
+
+    def show(self) -> None:
+        super().show()
+        if self.y < self.frame[3]:  # 판을 내용 길이에 맞춤 (메인 메뉴는 줄을 안 쌓으므로 그대로)
+            self.area["frameSize"] = self.area["canvasSize"] = (*self.frame[:2], self.y - 0.07, self.frame[3])
 
     def value(self, key: str) -> str:
         return self.inputs[key].direct_entry.get().strip()
 
+    def put(self, widget, x: float, y: float) -> None:
+        widget.reparentTo(self.area.getCanvas())
+        widget.setPos(x, 0, y)
+
+    def label(self, text: str, x: float, y: float, scale: float, fg=WHITE, right: bool = False, bold: bool = False,
+              center: bool = False, wrap: float | None = None):
+        from direct.gui.DirectGui import DirectLabel
+        from panda3d.core import TextNode
+        from pooltool.ani.fonts import load_font
+
+        align = TextNode.ARight if right else TextNode.ACenter if center else TextNode.ALeft
+        w = DirectLabel(text=text, relief=None, text_scale=scale, text_fg=fg, text_align=align,
+                        text_wordwrap=wrap / scale if wrap else None, **({"text_font": load_font("LABTSECW")} if bold else {}))
+        w["state"] = "disabled"  # 글자가 아래 버튼의 클릭을 가로채지 않게
+        self.put(w, x, y)
+        self.elements.add(_Widgets(w))
+        return w
+
     def head(self, back: str | None = "main_menu") -> None:
+        self.label(self.title_text, LEFT, 0.68, 0.085, bold=True)
         if back:
-            self.add_back_button(MenuBackButton.create(MenuNavigator.go_to_menu(back)))
-        self.add_title(MenuTitle.create(text=self.title_text))
+            b = _btn("뒤로 (Esc)", MenuNavigator.go_to_menu(back), w=0.32, h=0.08, scale=0.04, center=True)
+            self.put(b.button, RIGHT - 0.32, 0.71)
+            self.elements.add(MenuBackButton(command=b.command, button=b.button))
+        self.y = 0.58
         if S.msg:
-            self.add_text(MenuText.create(text=S.msg))
+            self.add_text(MenuText.create(text=S.msg), GREEN)
             S.msg = ""
+
+    def add_text(self, menu_text: MenuText, fg=DIM) -> None:
+        menu_text.cleanup()  # pooltool 글자 (검은색) 대신 우리 모양으로
+        w = self.label(menu_text.text, LEFT, self.y - 0.04, 0.04, fg, wrap=RIGHT - LEFT)
+        self.y -= w.component("text0").textNode.getNumRows() * 0.054 + 0.025
+
+    def section(self, text: str) -> None:
+        self.y -= 0.012
+        self.label(text, LEFT, self.y - 0.036, 0.036, GREEN, bold=True)
+        self.y -= 0.052
+
+    def add_button(self, b: MenuButton, value: str | None = None) -> None:
+        """value = 오른쪽에 보일 현재 값 (누르면 다음 값으로)."""
+        self.put(b.button, LEFT, self.y - ROW / 2)
+        self.elements.add(b)
+        if value is not None:
+            self.label(value + "  ›", RIGHT - 0.035, self.y - ROW / 2 - 0.013, 0.042, GREEN, right=True)
+        self.y -= ROW + GAP
+
+    def add_input(self, m: MenuInput) -> None:
+        mid = self.y - ROW / 2
+        m.title["text_fg"] = WHITE
+        m.title.setScale(0.048)
+        self.put(m.title, LEFT + 0.035, mid - 0.014)
+        self.put(m.direct_entry, 0.05, mid - 0.013)
+        self.put(m.message, 0.05, mid - 0.075)
+        m.message.hide()
+        self.elements.add(m)
+        self.y -= ROW + GAP
 
     def inp(self, key: str, *a, **k) -> None:
         self.inputs[key] = _input(*a, **k)
         self.add_input(self.inputs[key])
 
 
+def _dark_backdrop(menu) -> None:
+    from direct.gui.DirectGui import DirectFrame
+    from pooltool.ani.globals import Global
+    from pooltool.ani.menu._datatypes import MENU_ASSETS
+    from pooltool.utils import panda_path
+
+    menu.area_backdrop = DirectFrame(frameColor=(0, 0, 0, 1), frameSize=(-1, 1, -1, 1), parent=Global.render2d)
+    menu.area_backdrop.setImage(panda_path(MENU_ASSETS / "menu_background.jpeg"))
+    menu.area_backdrop.setColorScale(0.3, 0.42, 0.36, 1)
+
+
 class MainMenu(_Menu):
+    """게임 시작 카드 3개를 크게, 나머지(계정·룰·설정·종료)는 가장자리에 작게."""
     name = "main_menu"
-    title_text = "8볼 3D"
+    frame = (-1.5, 1.5, -0.95, 0.95)
+    panel = (0, 0, 0, 0)
 
     def populate(self) -> None:
-        self.head(back=None)
-        self.add_text(MenuText.create(text=account_line()))
-        self.add_button(_btn("AI 대전", MenuNavigator.go_to_menu("pool3d_ai")))
-        self.add_button(_btn("친구와 대전", MenuNavigator.go_to_menu("pool3d_net")))
-        self.add_button(_btn("같은 PC 2인", lambda: S.start.manual(my_name())))
-        self.add_button(_btn("계정", MenuNavigator.go_to_menu("pool3d_account")))
-        self.add_button(_btn("룰 설정", MenuNavigator.go_to_menu("pool3d_rules")))
-        self.add_button(_btn("설정", MenuNavigator.go_to_menu("pool3d_settings")))
-        self.add_button(_btn("종료", MenuNavigator.quit_application))
+        L, W, gap = -1.2, 0.76, 0.06  # 왼쪽 끝, 카드 너비, 카드 사이
+        self.label("8볼 3D", L, 0.6, 0.17, bold=True)
+        acct = _btn(account_button() + "  ›", MenuNavigator.go_to_menu("pool3d_account"), w=0, h=0.1, scale=0.044)
+        node = acct.button.component("text0").textNode  # 닉네임 길이에 맞춘 너비
+        w = node.calcWidth(node.getWtext()) * 0.044 + 0.07
+        acct.button["frameSize"] = (0, w, -0.05, 0.05)
+        self.small(acct, -L - w, 0.655)
+        if S.msg:
+            self.label(S.msg, L, 0.46, 0.042, GREEN, wrap=-2 * L)
+            S.msg = ""
+        for i, (title, sub, balls, go) in enumerate((
+                ("AI 대전", "혼자 연습 · 난이도 3단계", (8,), MenuNavigator.go_to_menu("pool3d_ai")),
+                ("친구와 대전", "방 만들기 · 참가", (1, 9), MenuNavigator.go_to_menu("pool3d_net")),
+                ("같은 PC 2인", "번갈아 치기", (2, 10), lambda: S.start.manual(my_name())))):
+            self.card(L + i * (W + gap), W, title, sub, balls, go)
+        self.small(_btn(f"룰: {rules_summary(load_rules())}  ›", MenuNavigator.go_to_menu("pool3d_rules"), w=1.58,
+                        h=0.1, scale=0.042), L, -0.6)
+        self.small(_btn("설정", MenuNavigator.go_to_menu("pool3d_settings"), w=0.35, h=0.1, scale=0.044, center=True),
+                   -L - 0.76, -0.6)
+        self.small(_btn("종료", MenuNavigator.quit_application, w=0.35, h=0.1, scale=0.044, center=True), -L - 0.35, -0.6)
+
+    def small(self, b: MenuButton, x: float, y: float) -> None:
+        self.put(b.button, x, y)
+        self.elements.add(b)
+
+    def card(self, x: float, w: float, title: str, sub: str, balls: tuple, go) -> None:
+        from direct.gui.OnscreenImage import OnscreenImage
+        from panda3d.core import TransparencyAttrib
+
+        b = _btn(title, go, w=w, h=0.8, scale=0.085, center=True)
+        b.button["text_pos"] = (w / 2, -0.16)
+        self.small(b, x, -0.04)
+        self.label(sub, x + w / 2, -0.3, 0.042, DIM, center=True)
+        for k, n in enumerate(balls):
+            img = OnscreenImage(image=S.start.ball_icon(n), scale=0.1, parent=self.area.getCanvas(),
+                                pos=(x + w / 2 + (k - (len(balls) - 1) / 2) * 0.22, 0, 0.14))
+            img.setTransparency(TransparencyAttrib.MAlpha)
+            self.elements.add(_Widgets(img))
+            self.label(str(n), img.getX(), 0.14 - 0.02, 0.058, (0, 0, 0, 1), center=True, bold=True)
 
 
-class SettingsMenu(_Menu):
+class _OptionsMenu(_Menu):
+    """감도 · 소리 · 디스플레이 줄. 메인 메뉴 '설정' 과 게임 중 Esc 설정창이 같이 씀."""
+
+    def add_slider(self, label: str, value: float, lo: float, hi: float, on_change) -> None:
+        from direct.gui.DirectGui import DirectFrame, DirectSlider
+
+        mid = self.y - ROW / 2
+        bg = DirectFrame(frameColor=(1, 1, 1, 0.07), frameSize=(0, RIGHT - LEFT, -ROW / 2, ROW / 2))
+        self.put(bg, LEFT, mid)
+        self.label(label, LEFT + 0.035, mid - 0.0145, 0.048, bold=True)
+        num = self.label(f"{value:.0%}", RIGHT - 0.035, mid - 0.013, 0.042, GREEN, right=True)
+
+        def moved():
+            v = round(slider["value"], 2)
+            num["text"] = f"{v:.0%}"
+            on_change(v)
+
+        slider = DirectSlider(range=(lo, hi), value=value, pageSize=(hi - lo) / 20,
+                              frameSize=(-0.36, 0.36, -0.03, 0.03), frameColor=(1, 1, 1, 0.3),
+                              thumb_frameSize=(-0.018, 0.018, -0.032, 0.032), thumb_frameColor=GREEN,
+                              thumb_relief="flat")
+        self.put(slider, 0.3, mid)
+        slider["command"] = moved  # 만든 뒤에 연결 (만들 때 불리지 않게)
+        self.elements.add(_Widgets(slider, bg))
+        self.y -= ROW + GAP
+
+    def add_options(self) -> None:
+        from pooltool.config import settings
+
+        self.volume = None  # 바꿨을 때만 저장
+
+        def sens(key):
+            def change(v):
+                options.O[key] = v
+                options.apply_sensitivity()
+            return change
+
+        def vol(v):
+            self.volume = v
+            options.apply_volume(v)
+
+        self.section("조작")
+        self.add_slider("조준 감도", options.O["aim"], *options.SENS, sens("aim"))
+        self.add_slider("스트로크 감도", options.O["stroke"], *options.SENS, sens("stroke"))
+        self.section("소리")
+        self.add_slider("소리 크기", options.volume(), 0, 1, vol)
+        self.section("화면")
+        modes, fps = list(options.DISPLAYS), settings.graphics.fps
+        mode = options.O["display"]
+        self.add_button(_btn("화면", lambda: self._redraw(
+            options.set_display, modes[(modes.index(mode) + 1) % len(modes)])), options.DISPLAYS[mode])
+        nxt = options.FPS[(options.FPS.index(fps) + 1) % len(options.FPS)] if fps in options.FPS else options.FPS[0]
+        self.add_button(_btn("최대 프레임", lambda: self._redraw(options.set_fps, nxt)), str(fps))
+
+    def _redraw(self, fn, value) -> None:
+        fn(value)
+        MenuRegistry.show_menu(self.name)
+
+    def hide(self) -> None:  # 슬라이더를 끄는 동안 매번 쓰지 않고 닫힐 때 한 번 저장
+        options.save()
+        if self.volume is not None:
+            options.save_volume(self.volume)
+            self.volume = None
+        super().hide()
+
+
+class SettingsMenu(_OptionsMenu):
     name = "pool3d_settings"
     title_text = "설정"
 
     def populate(self) -> None:
-        import attrs
-        from pooltool.ani.menu._factory import create_menu_element
         from pooltool.config import settings
 
         self.head()
-        fields = attrs.fields_dict(type(settings.gameplay))
-        for f in ("three_dimensional", "enforce_rules"):  # 3D 물리 / 규칙 적용 (다음 샷·다음 판부터)
-            self.add_element(create_menu_element(settings.gameplay, fields[f]))
-        self.add_button(_btn("그래픽 · 소리", MenuNavigator.go_to_menu("settings")))
+        self.add_options()
+        self.section("게임")
+        for key, label in (("three_dimensional", "3D 물리 (공이 뜨고 튐, 계산 느림)"), ("enforce_rules", "규칙 적용")):
+            on = getattr(settings.gameplay, key)
+            self.add_button(_btn(label, lambda k=key, v=not on: self._redraw(lambda x: self._game(k, x), v)),
+                            "켬" if on else "끔")
+        self.y -= 0.01
+        b = _btn("고급 그래픽  ›", MenuNavigator.go_to_menu("settings"), w=0.4, h=0.07, scale=0.036, plain=True)
+        self.put(b.button, LEFT, self.y - 0.035)
+        self.elements.add(b)
+        self.y -= 0.07
+
+    @staticmethod
+    def _game(key: str, value: bool) -> None:  # 다음 샷·다음 판부터
+        from pooltool.config import settings
+
+        with settings.write() as s:
+            setattr(s.gameplay, key, value)
+
+
+class PauseMenu(_OptionsMenu):
+    """게임 중 Esc. 뒤에 멈춘 게임 화면이 어둡게 보임."""
+    name = "pool3d_pause"
+    title_text = "설정"
+
+    def _create_backdrop(self) -> None:
+        from direct.gui.DirectGui import DirectFrame
+        from pooltool.ani.globals import Global
+
+        self.area_backdrop = DirectFrame(frameColor=(0, 0, 0, 0.6), frameSize=(-1, 1, -1, 1), parent=Global.render2d)
+
+    def populate(self) -> None:
+        self.head(back=None)
+        self.add_button(_btn("계속하기 (Esc)", S.start.resume, primary=True))
+        self.add_options()
+        self.y -= 0.03
+        self.add_button(_btn("메인 메뉴로 나가기", S.start.leave))
 
 
 def _gfx_menu():
@@ -207,9 +456,19 @@ def _gfx_menu():
     from pooltool.ani.menu.menus.settings import SettingsMenu as PtSettings
 
     class GfxMenu(PtSettings):
+        def _create_backdrop(self) -> None:
+            _dark_backdrop(self)
+
         def __init__(self) -> None:
             super().__init__()
+            self.back_button.cleanup()  # 안 지우면 원래 버튼이 화면 가운데 계속 남음
             self.back_button = MenuBackButton.create(MenuNavigator.go_to_menu("pool3d_settings"))
+            self.area["frameColor"] = (0.8, 0.84, 0.82, 0.92)  # pooltool 글자가 검은색이라 밝은 판
+            self.area["frameSize"] = (-1, 1, -0.86, 0.86)
+
+        def populate(self) -> None:
+            super().populate()
+            self.back_button.button.setZ(0.78)
 
     return GfxMenu
 
@@ -226,7 +485,7 @@ class RulesMenu(_Menu):
         for key, (label, choices) in RULE_CHOICES.items():
             values = [v for v, _ in choices]
             i = values.index(rules[key])
-            self.add_button(_btn(f"{label}: {choices[i][1]}", lambda k=key, v=values[(i + 1) % len(values)]: self._set(k, v)))
+            self.add_button(_btn(label, lambda k=key, v=values[(i + 1) % len(values)]: self._set(k, v)), choices[i][1])
         self.add_button(_btn("기본값으로", self._reset))
 
     def _set(self, key, value) -> None:
@@ -442,7 +701,7 @@ def install(root: Path, start) -> None:
     S.auth = Auth(key) if key else None
     S.acct = S.auth.load() if S.auth else None
     S.start = start
-    for m in (MainMenu, SettingsMenu, RulesMenu, AIMenu, NetMenu, HostWaitMenu, AccountMenu, _gfx_menu()):
+    for m in (MainMenu, SettingsMenu, PauseMenu, RulesMenu, AIMenu, NetMenu, HostWaitMenu, AccountMenu, _gfx_menu()):
         MenuRegistry.register(m)
     _esc_goes_back()
     _hover_sound()
@@ -462,24 +721,27 @@ def _hover_sound() -> None:
             s = Global.base.loader.loadSfx(Filename.from_os_specific(str(sound_dir / "ball.ogg")))
             s.setVolume(0.25)
             DGG.setDefaultRolloverSound(s)
+            options.apply_volume(options.volume())  # pooltool 은 첫 샷에서야 저장된 음량을 적용
         show(cls, name)
 
     MenuRegistry.show_menu = classmethod(show_menu)
 
 
 def _esc_goes_back() -> None:
-    """pooltool 메뉴는 어디서든 Esc = 프로그램 종료 → 하위 메뉴에선 메인 메뉴로."""
+    """pooltool 메뉴는 어디서든 Esc = 프로그램 종료 → 하위 메뉴에선 메인 메뉴로, 메인 메뉴에선 설정으로 (끄기는 '종료' 버튼)."""
     from pooltool.ani.action import Action
     from pooltool.ani.modes.menu import MenuMode
 
     menu_task = MenuMode.menu_task
 
     def task(self, t):
+        self.keymap[Action.new_game] = False  # pooltool 단축키 N = 새 게임: 닉네임에 n 을 쳐도 시작돼 버림
         cur = MenuRegistry.get_current_menu()
-        if self.keymap[Action.exit] and cur is not None and cur.name != "main_menu" and not any(
+        if self.keymap[Action.exit] and cur is not None and not any(
                 isinstance(e, MenuInput) and e.has_focus for e in cur.elements.elements):
             self.keymap[Action.exit] = False
-            MenuRegistry.show_menu({"pool3d_host": "pool3d_net", "settings": "pool3d_settings"}.get(cur.name, "main_menu"))
+            MenuRegistry.show_menu({"main_menu": "pool3d_settings", "pool3d_host": "pool3d_net",
+                                    "settings": "pool3d_settings"}.get(cur.name, "main_menu"))
             return t.cont
         return menu_task(self, t)
 
