@@ -108,3 +108,73 @@ def test_rules_applied(tmp_path, monkeypatch):
     game.process_and_advance(system)
     c = game.shot_constraints
     assert c.call_shot is False and c.ball_in_hand is BallInHandOptions.BEHIND_LINE
+
+
+def _one_ball_shot(target, hittable):
+    """콜샷 끔 + 목표 공 하나를 코너에 넣는 샷."""
+    import numpy as np
+    from pooltool.ruleset.datatypes import BallInHandOptions, ShotConstraints
+
+    from sim.pool3d import apply_rules, install_rules
+    from sim.pool3d_menu import RULE_CHOICES
+
+    install_rules()
+    game, s = new_game(None, None)
+    apply_rules(game, s, {k: v[1][0][0] for k, v in RULE_CHOICES.items()} | {"call_shot": False})
+    game.breaking = False
+    for b, ball in s.balls.items():
+        if b not in ("cue", target) and (target == "8" or b == "15"):
+            ball.state.s = 4
+        elif b not in ("cue", target):  # 다른 공은 길에서 치움 (반대쪽 벽에 줄 세움)
+            ball.state.rvw[0] = (0.1, 0.1 + 0.07 * int(b), ball.params.R)
+    p, d, R = s.table.pockets["rt"].center[:2], np.array([-1, -1]) / 2**0.5, s.balls["cue"].params.R
+    s.balls[target].state.rvw[0] = (*(p + d * 0.3), R)
+    s.balls["cue"].state.rvw[0] = (*(p + d * 0.7), R)
+    game.shot_constraints = ShotConstraints(ball_in_hand=BallInHandOptions.NONE, movable=[], cueable=["cue"],
+                                            hittable=hittable, call_shot=False)
+    s.cue.set_state(V0=1.2, phi=45, b=-0.3)
+    pt.simulate(s, inplace=True)
+    assert s.balls[target].state.s == 4
+    game.process_and_advance(s)
+    return game
+
+
+def test_no_call_shot_can_win_and_decides_group():
+    from pooltool.ruleset.eight_ball import BallGroup
+
+    info = _one_ball_shot("8", BallGroup.EIGHT.balls).shot_info
+    assert info.legal and info.winner.name == "P0"  # 예전: 8번을 제대로 넣어도 패배
+    assert _one_ball_shot("1", BallGroup.UNDECIDED.balls).active_group is BallGroup.SOLIDS  # 예전: 계속 미정
+    assert _one_ball_shot("1", BallGroup.SOLIDS.balls).active_group is BallGroup.SOLIDS  # 예전: AssertionError
+    info = _one_ball_shot("8", BallGroup.UNDECIDED.balls).shot_info
+    assert not info.legal and info.winner.name == "P1"  # 자기 차례가 아닌 8번은 여전히 패배
+
+
+def test_ai_places_behind_head_string():
+    from pooltool.ruleset.datatypes import BallInHandOptions
+
+    ai = PoolAI(noise_deg=0, path=None, seed=0)
+    game, s = new_game(ai, None)
+    game.breaking = False
+    game.shot_constraints.ball_in_hand = BallInHandOptions.BEHIND_LINE
+    s.balls["1"].state.rvw[0, :2] = (0.3, 0.2)  # 헤드라인 안쪽 공은 노리면 안 됨
+    s.balls["2"].state.s = 6  # 테이블 밖
+    assert not {"1", "2"} & set(ai._targets(s, game))
+    assert ai._place(s, game)[1] <= s.table.l / 4
+
+
+def test_fast_stroke_is_not_weakest(monkeypatch):
+    from pooltool.objects.cue.render import StrokeError, StrokeRecording
+
+    from sim.pool3d import fast_stroke_power
+
+    slow = StrokeRecording([0.0, 0.1, 0.2, 0.15, 0.1, 0.05, 0.0], [0, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8])
+    fast = StrokeRecording([0.0, 0.1, 0.2, 0.1, 0.0], [0, 0.2, 0.4, 0.42, 0.44])
+    before = slow.V0()
+    with pytest.raises(StrokeError):
+        fast.V0()
+    monkeypatch.setattr(StrokeRecording, "V0", StrokeRecording.V0)  # 테스트 뒤 원래대로
+    fast_stroke_power()
+    assert slow.V0() == before and fast.V0() == pytest.approx(5.0)
+    with pytest.raises(StrokeError):
+        StrokeRecording().V0()  # 스트로크 없음은 그대로

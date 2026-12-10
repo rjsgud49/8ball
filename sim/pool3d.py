@@ -42,6 +42,7 @@ from pooltool.ani.action import Action  # noqa: E402
 from pooltool.ani.modes.aim import AimMode  # noqa: E402
 from pooltool.ani.modes.datatypes import Mode  # noqa: E402
 from pooltool.config import settings  # noqa: E402
+from pooltool.constants import on_table as ON_TABLE  # noqa: E402
 from pooltool.game.datatypes import GameType  # noqa: E402
 from pooltool.main import run  # noqa: E402
 from pooltool.objects.cue.render import StrokeRecording  # noqa: E402
@@ -49,7 +50,7 @@ from pooltool.ruleset.datatypes import Player, Ruleset  # noqa: E402
 from pooltool.system.datatypes import System  # noqa: E402
 
 from sim import pool3d_net as net  # noqa: E402
-from sim.pool3d_ai import PoolAI  # noqa: E402
+from sim.pool3d_ai import PoolAI, on_table  # noqa: E402
 
 TABLE_8BALL = "7 Ft Showood"
 
@@ -206,6 +207,26 @@ def ai_stroke(V0: float, hz: int = 60) -> StrokeRecording:
     xs = np.where(ts < t_back, back * np.sin(ts / t_back * np.pi / 2),
                   np.where(ts < t_back + t_hold, back, back * (1 - (ts - t_back - t_hold) / t_fwd)))
     return StrokeRecording(positions=[float(x) for x in np.clip(xs, 0, None)], times=[float(t) for t in ts])
+
+
+def fast_stroke_power() -> None:
+    """pooltool 은 타격 직전 일정 시간의 평균 속도로 세기를 정하는데, 그보다 빨리 치면 포기하고 최저 세기(0.1 m/s)
+    → 빠르게 칠수록 공이 안 나감. 그때는 백스윙 끝 ~ 타격의 평균 속도로 (pooltool 최대 속도까지)."""
+    from pooltool.ani.constants import max_stroke_speed
+    from pooltool.objects.cue.render import StrokeError
+
+    power = StrokeRecording.V0
+
+    def V0(self):
+        try:
+            return power(self)
+        except StrokeError:
+            _, apex, strike = self.key_times()
+            if strike <= apex:
+                raise
+            return min(max(self.positions) / (strike - apex), max_stroke_speed)
+
+    StrokeRecording.V0 = V0
 
 
 def stroke_while_calculating() -> None:
@@ -565,11 +586,35 @@ def apply_rules(game, system, rules: dict | None) -> None:
 
 
 def install_rules() -> None:
-    """콜샷 끄기 / 공 프리를 헤드라인 뒤로: pooltool 8볼의 다음 샷 조건을 고쳐서."""
+    """콜샷 끄기 / 공 프리를 헤드라인 뒤로: pooltool 8볼의 샷 판정과 다음 샷 조건을 고쳐서."""
+    from pooltool.ani.modes.ball_in_hand import BallInHandMode
+    from pooltool.events import EventType
     from pooltool.ruleset.datatypes import BallInHandOptions
     from pooltool.ruleset.eight_ball import _EightBall as EightBall
+    from pooltool.ruleset.utils import head_string
 
-    nxt = EightBall.next_shot_constraints
+    if getattr(EightBall, "_pool3d_rules", False):  # 두 번 불려도 한 번만
+        return
+    EightBall._pool3d_rules = True
+    nxt, info, place = EightBall.next_shot_constraints, EightBall.build_shot_info, BallInHandMode.try_placement
+
+    def build_shot_info(self, shot):
+        """pooltool 은 브레이크 말고는 콜이 있다고 가정 (없으면 8번 = 무조건 패배, 그룹도 안 정해짐)
+        → 콜샷을 껐으면 실제로 들어간 첫 자기 공을 콜한 것으로 침."""
+        r, c = getattr(self, "_rules", None), self.shot_constraints
+        if r and not r["call_shot"] and not self.breaking:
+            c.ball_call, c.pocket_call = next((e.ids for e in shot.events if e.event_type == EventType.BALL_POCKET
+                                               and e.ids[0] in c.hittable), (None, None))
+        return info(self, shot)
+
+    def try_placement(self):
+        """pooltool 은 공끼리 겹치는지만 봄 → 테이블 안인지, 헤드라인 뒤 규칙이면 그 안인지도."""
+        system, b = self.scene.multisystem.active, self.grabbed_ball._ball
+        x, y, _ = self.grab_ball_node.getPos()
+        R, far = b.params.R, system.table.l - b.params.R
+        if Global.game.shot_constraints.ball_in_hand is BallInHandOptions.BEHIND_LINE:
+            far = head_string(system)
+        return R <= x <= system.table.w - R and R <= y <= far and place(self)
 
     def next_shot_constraints(self, shot):
         c = nxt(self, shot)
@@ -577,11 +622,14 @@ def install_rules() -> None:
         if r:
             if not r["call_shot"]:
                 c.call_shot = False
-            if r["bih"] == "behind_line" and c.ball_in_hand is BallInHandOptions.ANYWHERE:
+            # 헤드라인 너머에 칠 공이 하나도 없으면 무조건 반칙이 됨 → 그때는 아무 데나
+            if (r["bih"] == "behind_line" and c.ball_in_hand is BallInHandOptions.ANYWHERE
+                    and any(on_table(shot, b) and shot.balls[b].xyz[1] >= head_string(shot) for b in c.hittable)):
                 c.ball_in_hand = BallInHandOptions.BEHIND_LINE
         return c
 
-    EightBall.next_shot_constraints = next_shot_constraints
+    EightBall.next_shot_constraints, EightBall.build_shot_info = next_shot_constraints, build_shot_info
+    BallInHandMode.try_placement = try_placement
 
 
 def player_groups(game) -> dict[str, str]:
@@ -603,20 +651,18 @@ BALL_RGB = {1: (1, 0.78, 0), 2: (0.05, 0.25, 0.85), 3: (0.85, 0.05, 0.05), 4: (0
 @functools.cache
 def ball_texture(n: int):
     """남은 공 아이콘 (1~15). 솔리드는 통째로 색, 스트라이프는 가운데 띠만 색, 가운데 번호 자리는 흰색."""
-    from panda3d.core import PNMImage, Texture
+    from panda3d.core import Texture
 
     S, c = 64, BALL_RGB[n if n <= 8 else n - 8]
     yy, xx = np.mgrid[0:S, 0:S] - (S - 1) / 2
     d = np.hypot(xx, yy) / (S / 2)
     white = (d < 0.36) | ((n > 8) & (np.abs(yy) > S * 0.24))
     shade = 1 - 0.35 * np.clip(d, 0, 1) ** 2
-    img = PNMImage(S, S, 4)
-    for y in range(S):
-        for x in range(S):
-            col = (1, 1, 1) if white[y, x] else c
-            img.setXelA(x, y, *(v * shade[y, x] for v in col), 1.0 if d[y, x] <= 1 else 0.0)
+    rgb = np.where(white[..., None], 1.0, np.array(c)) * shade[..., None]
+    img = np.dstack([rgb, d <= 1])  # 픽셀마다 파이썬으로 칠하면 15개에 0.4초 → 그룹이 정해지는 순간 끊김
     tex = Texture(f"pool3d_ball_{n}")
-    tex.load(img)
+    tex.setup2dTexture(S, S, Texture.T_unsigned_byte, Texture.F_rgba)
+    tex.setRamImageAs((img * 255).astype(np.uint8).tobytes(), "RGBA")  # 위아래 대칭이라 뒤집을 필요 없음
     return tex
 
 
@@ -626,31 +672,33 @@ def hud_state(game, system) -> dict:
     humans = [p for p in game.players if not p.is_ai]
     players = sorted(game.players, key=lambda p: p.is_ai) if len(humans) == 1 else list(game.players)
 
-    def on_table(bid):  # 샷 재생 중엔 친 직전 상태 (결과 미리 안 보이게)
+    def remains(bid):  # 샷 재생 중엔 친 직전 상태 (결과 미리 안 보이게)
         b = system.balls.get(bid)
         if b is None:
             return False
         st = b.history[0] if len(b.history) else b.state
-        return st.s != 4  # pocketed
+        return st.s in ON_TABLE  # 포켓에 들어가거나 테이블 밖으로 나간 공은 빠짐
 
     sides = []
     for p in players:
         g = groups[p.name]
         nums = range(1, 8) if g == "solids" else range(9, 16) if g == "stripes" else ()
-        sides.append((p.name, g, tuple((n, on_table(str(n))) for n in nums), p is game.active_player,
+        sides.append((p.name, g, tuple((n, remains(str(n))) for n in nums), p is game.active_player,
                       game.score[p.name]))
     up = game.active_player
     lines = []
-    if up.is_ai:
+    if len(system.events):  # 공이 굴러가는 중 = 할 일 없음
+        pass
+    elif up.is_ai:
         lines.append(f"{up.name}'s turn: please wait")
     else:
         lines.append("My turn: shoot" if len(humans) == 1 else f"{up.name}'s turn: shoot")
         sc = game.shot_constraints
         if str(sc.ball_in_hand) != "none":
-            lines.append("Hint: ball in hand")
+            lines.append("Hint: ball behind line" if str(sc.ball_in_hand) == "behind_line" else "Hint: ball in hand")
         if sc.call_shot and sc.ball_call is None:
             lines.append("Hint: call shot")
-    return dict(sides=tuple(sides), lines=tuple(lines), eight=on_table("8"))
+    return dict(sides=tuple(sides), lines=tuple(lines), eight=remains("8"))
 
 
 def build_top_bar(st: dict, tr=lambda s: s):
@@ -682,9 +730,10 @@ def build_top_bar(st: dict, tr=lambda s: s):
             img.setTransparency(TransparencyAttrib.MAlpha)
             img.setAlphaScale(1 if on else 0.22)
             text(text=str(n), pos=(x, y - 0.011), scale=0.028, fg=(0, 0, 0, 1 if on else 0.3))
-    t = autils.CustomOnscreenText(text="\n".join(map(tr, st["lines"])), pos=(0, 0.69), scale=0.05, parent=bar,
-                                  fg=(1, 1, 0.6, 1), bg=(0, 0, 0, 0.6), mayChange=False)
-    t.setBin("fixed", 0)
+    if st["lines"]:
+        t = autils.CustomOnscreenText(text="\n".join(map(tr, st["lines"])), pos=(0, 0.69), scale=0.05, parent=bar,
+                                      fg=(1, 1, 0.6, 1), bg=(0, 0, 0, 0.6), mayChange=False)
+        t.setBin("fixed", 0)
     return bar
 
 
@@ -749,6 +798,19 @@ def default_2d_physics() -> None:
         mark.touch()
 
 
+def default_60fps() -> None:
+    """pooltool 기본 상한이 45fps 라 60Hz 화면에서 고르지 않게 보임 → 처음 한 번만 60 으로 (직접 바꾼 값은 그대로)."""
+    from sim.pool3d_auth import STATE
+
+    mark = STATE.parent / "fps_default_60"
+    if not mark.exists():
+        if settings.graphics.fps == 45:
+            with settings.write() as s:
+                s.graphics.fps = 60
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ai", action="store_true", help="AI 대전으로 준비 (메뉴에서 n = 바로 시작)")
@@ -775,8 +837,10 @@ def main() -> None:
     no_pause_on_opponent_turn()
     readable_overlays()
     default_2d_physics()
+    default_60fps()
     loading_screen("물리 코드 준비 중" if not args.english else "Preparing physics")
     stroke_while_calculating()
+    fast_stroke_power()
     fast_ball_models()
     prebuild_shot_animation()
     sys.setswitchinterval(0.0005)  # 뒤 스레드(AI·샷 계산)가 GIL 을 오래 쥐어 화면 fps 가 떨어지는 것 방지 (기본 5ms)

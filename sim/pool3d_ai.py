@@ -20,9 +20,10 @@ from pooltool.ai.pot.core import (
     viable_pockets,
 )
 from pooltool.config import settings
-from pooltool.constants import pocketed
+from pooltool.constants import on_table as ON_TABLE
 from pooltool.evolution.engine import SimulationEngine
 from pooltool.ruleset.datatypes import BallInHandOptions
+from pooltool.ruleset.utils import head_string
 
 STATS = Path(__file__).resolve().parent.parent / "out" / "pool3d_ai.json"
 SPEEDS = (1.5, 2.5, 4.0)   # 큐 속도 (m/s)
@@ -41,7 +42,7 @@ class Decision:
 
 
 def on_table(system, bid: str) -> bool:
-    return system.balls[bid].state.s != pocketed
+    return system.balls[bid].state.s in ON_TABLE  # 포켓·테이블 밖이 아닌 공
 
 
 def copy_game(game):
@@ -93,11 +94,14 @@ class PoolAI:
         return s, g.shot_info
 
     def _targets(self, system, game) -> list[str]:
-        return [b for b in game.shot_constraints.hittable if b in system.balls and on_table(system, b)]
+        ids = [b for b in game.shot_constraints.hittable if b in system.balls and on_table(system, b)]
+        if game.shot_constraints.ball_in_hand is BallInHandOptions.BEHIND_LINE:  # 헤드라인 안쪽 공을 먼저 맞히면 반칙
+            ids = [b for b in ids if system.balls[b].xyz[1] >= head_string(system)] or ids
+        return ids
 
     def _ease(self, system, game, ids: list[str]) -> float:
         """현재 큐볼 자리에서 칠 수 있는 (공, 포켓) 중 가장 쉬운 것 (클수록 쉬움)."""
-        cue, balls = system.balls["cue"], [b for b in system.balls.values() if b.state.s != pocketed]
+        cue, balls = system.balls["cue"], [b for b in system.balls.values() if b.state.s in ON_TABLE]
         best = 0.0
         for bid in ids:
             for _, prec in viable_pockets(cue, system.balls[bid], system.table, balls)[:1]:
@@ -105,13 +109,14 @@ class PoolAI:
         return best
 
     def _place(self, system, game) -> tuple[float, float]:
-        """공 프리: 무작위 자리 중 가장 쉬운 샷이 나오는 곳."""
+        """공 프리: 무작위 자리 중 가장 쉬운 샷이 나오는 곳 (헤드라인 뒤 규칙이면 그 안에서)."""
         t, R = system.table, system.balls["cue"].params.R
-        others = [b.state.rvw[0][:2] for k, b in system.balls.items() if k != "cue" and b.state.s != pocketed]
+        others = [b.state.rvw[0][:2] for k, b in system.balls.items() if k != "cue" and b.state.s in ON_TABLE]
         best, best_e = None, -1.0
         ids = self._targets(system, game)
+        far = head_string(system) if game.shot_constraints.ball_in_hand is BallInHandOptions.BEHIND_LINE else t.l - R
         for _ in range(40):
-            xy = (self.rng.uniform(R, t.w - R), self.rng.uniform(R, t.l - R))
+            xy = (self.rng.uniform(R, t.w - R), self.rng.uniform(R, far))
             if any(np.hypot(xy[0] - o[0], xy[1] - o[1]) < 2.05 * R for o in others):
                 continue
             system.balls["cue"].state.rvw[0] = (*xy, R)
@@ -129,13 +134,13 @@ class PoolAI:
             ids = [b for b in system.balls if b != "cue" and on_table(system, b)]
             head = min(ids, key=lambda b: np.hypot(*(system.balls[b].xyz[:2] - system.balls["cue"].xyz[:2])))
             return Decision(self._noisy(5.5, pt.aim.at_ball(system, head), 0.0), None, None, None, None, "break")
-        if cons.ball_in_hand is BallInHandOptions.ANYWHERE:
+        if cons.ball_in_hand in (BallInHandOptions.ANYWHERE, BallInHandOptions.BEHIND_LINE):
             cue_xy = self._place(system, game)
             if cue_xy is not None:
                 system.balls["cue"].state.rvw[0] = (*cue_xy, system.balls["cue"].params.R)
         ids = self._targets(system, game)
         cue = system.balls["cue"]
-        balls = [b for b in system.balls.values() if b.state.s != pocketed]
+        balls = [b for b in system.balls.values() if b.state.s in ON_TABLE]
         cands = []  # (사전 점수, 공, 포켓, phi, cat)
         for bid in ids:
             ob = system.balls[bid]
