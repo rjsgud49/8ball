@@ -7,3 +7,10 @@ yolo/runs/
 *.pt
 yolo/train.log
 yolo/train_resume.log
+build/
+dist/
+dist3d/
+build3d/
+*.zip
+firebase_api_key.txt
+hosting/.firebase/

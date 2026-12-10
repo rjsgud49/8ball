@@ -37,7 +37,7 @@ def draw(img: np.ndarray, table: Table | None, balls: list[Ball], shots: list[Sh
     for rank, s in reversed(list(enumerate(shots))):
         col, th = ((0, 255, 0), 3) if rank == 0 else ((0, 160, 0), 1)
         cv2.line(out, _pt(s.cue_path[0]), _pt(s.cue_path[1]), col, th, cv2.LINE_AA)
-        cv2.line(out, _pt(s.obj_path[0]), _pt(s.obj_path[1]), col, th, cv2.LINE_AA)
+        cv2.polylines(out, [np.array([_pt(q) for q in s.obj_path], np.int32)], False, col, th, cv2.LINE_AA)
         cv2.circle(out, _pt(s.ghost), int(balls[0].r if balls else 10), col, th, cv2.LINE_AA)
         if rank == 0:
             cv2.putText(out, f"#{s.number} cut {s.cut:.0f}deg power {s.power:.0%}", (_pt(s.ghost)[0] + 15, _pt(s.ghost)[1] - 15),
