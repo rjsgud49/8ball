@@ -47,6 +47,7 @@ KO = {
     "AI thinking...": "AI 생각 중...",
     "R = play again   Esc = menu": "R = 다시 하기   Esc = 메뉴",
     "Waiting for opponent...": "상대를 기다리는 중...",
+    "Waiting for opponent's connection...": "상대 연결을 기다리는 중... (그동안 칠 수 없음)",
     "Opponent disconnected. Esc = menu": "상대 연결이 끊어졌습니다. Esc = 메뉴",
     # 도움말 (h)
     "Exit": "나가기", "Leave - [escape]": "설정 · 나가기 - [esc]",
