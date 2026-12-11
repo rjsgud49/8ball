@@ -13,6 +13,7 @@ import functools
 import os
 import random
 import sys
+import time
 import traceback
 import types
 from pathlib import Path
@@ -40,12 +41,14 @@ from pooltool.ani.animate import Game  # noqa: E402
 from pooltool.ani.globals import Global  # noqa: E402
 from pooltool.ani.action import Action  # noqa: E402
 from pooltool.ani.modes.aim import AimMode  # noqa: E402
+from pooltool.ani.modes.stroke import StrokeMode  # noqa: E402
 from pooltool.ani.modes.datatypes import Mode  # noqa: E402
 from pooltool.config import settings  # noqa: E402
 from pooltool.constants import on_table as ON_TABLE  # noqa: E402
 from pooltool.game.datatypes import GameType  # noqa: E402
 from pooltool.main import run  # noqa: E402
 from pooltool.objects.cue.render import StrokeRecording  # noqa: E402
+from pooltool.objects.table.collection import TableName  # noqa: E402
 from pooltool.ruleset.datatypes import Player, Ruleset  # noqa: E402
 from pooltool.system.datatypes import System  # noqa: E402
 
@@ -55,7 +58,7 @@ from sim import pool3d_options as options  # noqa: E402
 from sim import pool3d_tray as tray  # noqa: E402
 from sim.pool3d_ai import PoolAI, on_table  # noqa: E402
 
-TABLE_8BALL = "7 Ft Showood"
+TABLE_8BALL = TableName.SEVEN_FOOT_SHOWOOD  # 문자열로 넣으면 설정 저장(StrEnum 직렬화)에서 죽음
 
 # 지금 고른 대전 (메뉴에서 바뀜). make() → [Player, Player], ai = 학습 기록할 PoolAI, peer = 네트워크 상대
 SESSION = {"make": lambda: [Player("Player 1"), Player("Player 2")], "ai": None, "peer": None, "count": False,
@@ -420,8 +423,8 @@ def leave_game() -> None:
     close_pause()
     if SESSION["peer"] is not None:
         SESSION["peer"].close()  # 상대가 "기다리는 중" 에 계속 머물지 않게
+    Global.mode_mgr.change_mode(Mode.menu)  # 장면보다 먼저: 공 옮기기 모드는 끝날 때 공 모델을 건드림
     Global.base.messenger.send("close-scene")
-    Global.mode_mgr.change_mode(Mode.menu)
 
 
 def install_pause() -> None:
@@ -444,8 +447,11 @@ def install_pause() -> None:
 
     def shared_task(self, t):
         peer = SESSION["peer"]
-        if self.keymap.get(Action.quit) and not (peer is not None and peer.closed):  # 끊긴 대전은 바로 메뉴로
+        if self.keymap.get(Action.quit):
             self.keymap[Action.quit] = False
+            if peer is not None and peer.closed:  # 끊긴 대전은 바로 메뉴로
+                leave_game()
+                return t.done
             PAUSE["want"] = True
         # 샷 계산 중에 멈추면 돌아올 때 계산을 또 함 → 공이 구르기 시작하면 멈춤
         if PAUSE["want"] and self.name not in (Mode.calculate, Mode.purgatory, Mode.menu):
@@ -607,13 +613,32 @@ def install_players() -> None:
                                                 title_pos=(0, 0, 0.6), text_scale=0.05)
         pending["overlay"].show()
 
+    lag_note = [None]
+
+    def peer_unreachable() -> bool:
+        """네트워크 대전에서 상대가 나갔거나 net.LAG 초 넘게 아무 응답이 없으면 True → 치지 못하게."""
+        peer = SESSION["peer"]
+        if peer is None:
+            return False
+        if peer.closed and not pending["dead"]:
+            disconnected()
+        lagging = not peer.closed and time.monotonic() - peer.last > net.LAG
+        if lagging != (lag_note[0] is not None):
+            if lagging:
+                lag_note[0] = autils.TextOverlay(title="Waiting for opponent's connection...",
+                                                 frame_color=(0, 0, 0, 0.5), title_pos=(0, 0, 0.6), text_scale=0.05)
+                lag_note[0].show()
+            else:
+                lag_note[0].hide()
+                lag_note[0] = None
+        return peer.closed or lagging
+
     def auto_aim_task(self, task):
         game = Global.game
         player = game.active_player
         if not player.is_ai:
-            peer = SESSION["peer"]
-            if peer is not None and peer.closed and not pending["dead"]:  # 내 차례에 상대가 나감
-                disconnected()
+            if peer_unreachable():  # 쳐도 상대에게 안 감 → 조준·카메라만 되고 치기는 막음
+                self.keymap[Action.stroke] = self.keymap[Action.exec_shot] = False
             return aim_task(self, task)
         if pending["dead"]:
             return task.cont
@@ -668,6 +693,15 @@ def install_players() -> None:
         return task.done
 
     AimMode.aim_task = auto_aim_task
+    stroke_task = StrokeMode.stroke_task
+
+    def guarded_stroke_task(self, task):  # 당기는 도중에 끊기면 스트로크 취소
+        if not Global.game.active_player.is_ai and peer_unreachable():
+            Global.mode_mgr.change_mode(Mode.aim)
+            return task.done
+        return stroke_task(self, task)
+
+    StrokeMode.stroke_task = guarded_stroke_task
 
     strike = System.strike
 

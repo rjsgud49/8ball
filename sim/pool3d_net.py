@@ -16,7 +16,7 @@ from collections import defaultdict
 PORT = 50555
 PORTS = (PORT, 41555, 32555, 23555, 0)  # Windows 가 포트 대역을 예약해 막는 경우가 있음 → 차례로, 마지막은 OS 가 고른 빈 포트
 VERSION = 2  # 2: ping (상대가 말없이 사라져도 알아챔)
-PING, DEAD = 3.0, 15.0  # 초: ping 간격 / 이만큼 아무것도 안 오면 끊긴 것으로
+PING, LAG, DEAD = 3.0, 6.0, 15.0  # 초: ping 간격 / 이만큼 조용하면 통신 불량 (치기 막음) / 끊긴 것으로
 
 
 def local_ip() -> str:
