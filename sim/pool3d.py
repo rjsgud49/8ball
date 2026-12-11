@@ -600,10 +600,20 @@ def install_players() -> None:
 
     aim_task = AimMode.aim_task
 
+    def disconnected() -> None:
+        pending["dead"] = True
+        clear_overlay()
+        pending["overlay"] = autils.TextOverlay(title="Opponent disconnected. Esc = menu", frame_color=(0, 0, 0, 0.5),
+                                                title_pos=(0, 0, 0.6), text_scale=0.05)
+        pending["overlay"].show()
+
     def auto_aim_task(self, task):
         game = Global.game
         player = game.active_player
         if not player.is_ai:
+            peer = SESSION["peer"]
+            if peer is not None and peer.closed and not pending["dead"]:  # 내 차례에 상대가 나감
+                disconnected()
             return aim_task(self, task)
         if pending["dead"]:
             return task.cont
@@ -636,10 +646,7 @@ def install_players() -> None:
         pending["thread"] = None
         clear_overlay()
         if d is None:  # 네트워크 끊김
-            pending["dead"] = True
-            pending["overlay"] = autils.TextOverlay(title="Opponent disconnected. Esc = menu", frame_color=(0, 0, 0, 0.5),
-                                                    title_pos=(0, 0, 0.6), text_scale=0.05)
-            pending["overlay"].show()
+            disconnected()
             return task.cont
         pending.update(decision=None, cat=d.cat, ai_shot=isinstance(player.ai, PoolAI))
         system = self.scene.multisystem.active
