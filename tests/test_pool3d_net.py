@@ -188,3 +188,24 @@ def test_host_rules_reach_guest():
     finally:
         g.close()
         res["h"].close()
+
+
+def test_ping_measures_round_trip(monkeypatch):
+    """핑: ping 에 보낸 시각 → 상대가 pong 으로 돌려줌 → 왕복 시간. pong 은 메시지함에 안 쌓임 (예전 버전도 무시)."""
+    import sim.pool3d as M
+
+    monkeypatch.setattr(net, "PING", 0.1)
+    h, g = pair()
+    try:
+        _until(lambda: h.rtt is not None and g.rtt is not None)
+        assert 0 <= h.rtt < 1 and 0 <= g.rtt < 1
+        assert h.poll("pong") is None and g.poll("pong") is None and not h._out and not g._out
+        text, _ = M.ping_text(h)
+        assert text.startswith("핑 ") and text.endswith("ms")
+        h.rtt = None
+        assert M.ping_text(h)[0] == "핑 -"
+    finally:
+        g.close()
+    _until(lambda: h.closed, 3)
+    assert M.ping_text(h)[0] == "끊김"
+    h.close()
