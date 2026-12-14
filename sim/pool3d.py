@@ -1080,6 +1080,48 @@ def default_60fps() -> None:
         mark.touch()
 
 
+def remove_keys() -> None:
+    """pooltool 키 중 게임에 필요 없는 것을 등록하지 않고, 도움말(h)에서도 뺌.
+    스페이스: 조준 땐 바로 치기, 공이 구를 땐 재생 일시정지 → 치려고 누르다 재생이 표시 없이 멈춰 게임이 멈춘 것처럼 보였음.
+    샷 취소(z)·다른 공으로 치기(q)는 AI/친구 대전에서 반칙이고 상대와 판이 갈림. 나머지는 재생·디버그용."""
+    from pooltool.ani import hud, tasks
+
+    register = tasks.register_event
+    drop = {Action.exec_shot, Action.restart_ani, Action.prev_shot, Action.next_shot, Action.undo_shot,
+            Action.rewind, Action.fast_forward, Action.introspect, Action.pick_ball, Action.parallel}
+
+    def register_event(sequence, func, func_args=None):
+        if sequence == "space" or getattr(func, "__name__", "") == "change_speed":  # 재생 멈춤 / ↑↓ 재생 속도
+            return
+        if func_args and func_args[0] in drop:
+            return
+        register(sequence, func, func_args)
+
+    tasks.register_event = register_event
+
+    from sim.pool3d_ko import tr
+
+    init = hud.Help.init
+
+    def help_init(self):  # 번역이 빈 줄(= 뺀 기능)은 숨기고 그 자리를 다음 줄이 씀
+        real = autils.CustomOnscreenText
+
+        def text(*a, **k):
+            t = real(*a, **k)
+            if not tr(k.get("text", "x")):
+                t.hide()
+                self.row_num -= 1
+            return t
+
+        autils.CustomOnscreenText = text
+        try:
+            init(self)
+        finally:
+            autils.CustomOnscreenText = real
+
+    hud.Help.init = help_init
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ai", action="store_true", help="AI 대전으로 준비 (메뉴에서 n = 바로 시작)")
@@ -1142,6 +1184,7 @@ def main() -> None:
         resume=resume_game, leave=leave_game, ball_icon=ball_texture,
     ))
     install_players()
+    remove_keys()
     install_rules()
     install_group_hud(tr=pool3d_ko.tr if not args.english else (lambda s: s))
     install_rematch()

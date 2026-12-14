@@ -61,16 +61,16 @@ KO = {
     "Precise aiming - [hold f + mouse]": "정밀 조준 - [f 누른 채 마우스]",
     "Raise head - [hold t + mouse]": "고개 들기 - [t 누른 채 마우스]",
     "Shot controls": "샷", "Stroke - [hold s] (move mouse down then up)": "스트로크 - [s 누른 채] (마우스 아래 → 위)",
-    "Take next shot - [a]": "다음 샷 - [a]", "Undo shot - [z]": "샷 취소 - [z]", "Replay shot - [r]": "다시 보기 - [r]",
-    "Pause shot - [space]": "일시정지 - [space]", "Rewind - [hold left-arrow] (must be paused)": "되감기 - [← 누른 채] (일시정지 중)",
-    "Fast forward - [hold right-arrow] (must be paused)": "빨리감기 - [→ 누른 채] (일시정지 중)",
-    "Slow down - [down-arrow]": "느리게 - [↓]", "Speed up - [up-arrow]": "빠르게 - [↑]",
+    "Take next shot - [a]": "샷 건너뛰기 - [a]", "Undo shot - [z]": "", "Replay shot - [r]": "",
+    "Pause shot - [space]": "", "Rewind - [hold left-arrow] (must be paused)": "",
+    "Fast forward - [hold right-arrow] (must be paused)": "",
+    "Slow down - [down-arrow]": "", "Speed up - [up-arrow]": "",
     "Situational controls (not always active)": "상황별 (항상은 아님)",
     "Call shot - [hold c] (mouse, click to confirm ball, mouse, click to confirm pocket)":
         "콜샷 - [c 누른 채] (마우스 → 클릭으로 공, 마우스 → 클릭으로 포켓)",
     "Move ball - [hold g] (mouse, click confirm ball, mouse, click to confirm move":
         "공 옮기기 - [g 누른 채] (마우스 → 클릭으로 공, 마우스 → 클릭으로 자리)",
-    "Cue different ball - [hold q] (mouse, click to confirm)": "다른 공 치기 - [q 누른 채] (마우스 → 클릭)",
+    "Cue different ball - [hold q] (mouse, click to confirm)": "",
     # 8볼 반칙 사유
     "Illegal break: no ball pocketed and fewer than 4 balls to a rail": "브레이크 반칙: 넣은 공 없고 쿠션에 닿은 공 4개 미만",
     "Cue ball scratched!": "스크래치!", "No ball contacted": "아무 공도 못 맞힘",
