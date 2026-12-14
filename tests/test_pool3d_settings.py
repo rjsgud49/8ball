@@ -59,3 +59,28 @@ def test_unused_keys_removed(monkeypatch):
     tasks.register_event("arrow_up", change_speed, [2.0])
     tasks.register_event("escape", print)
     assert got == ["s", "a", "escape"]
+
+
+def test_aim_guide_geometry():
+    """조준 가이드라인: 정면이면 맞은 공은 그대로 앞으로·수구는 거의 안 꺾임, 얇게 맞으면 서로 직각, 공이 없으면 쿠션까지."""
+    import numpy as np
+    import pooltool as pt
+
+    t = pt.Table.default()
+    R = pt.BallParams.default().R
+    cue = pt.Ball.create("cue", xy=(t.w / 2, 0.5))
+    obj = pt.Ball.create("1", xy=(t.w / 2, 1.0))
+    system = pt.System(cue=pt.Cue(cue_ball_id="cue"), table=t, balls={"cue": cue, "1": obj})
+
+    g = M.aim_guide(system, 90.0)  # 정면
+    assert g["ball"] == "1" and np.allclose(g["ghost"], (t.w / 2, 1.0 - 2 * R))
+    assert np.allclose(g["obj"][1] - g["obj"][0], (0, np.linalg.norm(g["obj"][1] - g["obj"][0])))
+    assert np.linalg.norm(g["cue"][1] - g["cue"][0]) < 1e-9
+
+    phi = np.degrees(np.arctan2(0.5, 1.5 * R))  # 얇게: 중심에서 1.5R 비껴 맞음
+    g = M.aim_guide(system, phi)
+    n, tan = g["obj"][1] - g["obj"][0], g["cue"][1] - g["cue"][0]
+    assert g["ball"] == "1" and abs(n @ tan) < 1e-9 and np.linalg.norm(tan) > 0
+
+    g = M.aim_guide(system, 0.0)  # 옆 쿠션
+    assert g["ball"] is None and np.allclose(g["path"][1], (t.w - R, 0.5))
