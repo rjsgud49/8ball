@@ -575,6 +575,104 @@ def fix_nested_mode_change() -> None:
     ModeManager._nested_fix = True
 
 
+def aim_guide(system, phi: float) -> dict | None:
+    """조준 가이드라인 (직선 기하학, 회전·마찰 무시): 수구가 처음 닿는 공 또는 쿠션.
+    → {"path": (수구, 닿는 점), "ghost": 맞는 순간 수구 중심, "ball": 맞은 공 번호, "obj": 맞은 공이 갈 방향 끝, "cue": 수구가 꺾여 갈 방향 끝}"""
+    cue_id = system.cue.cue_ball_id
+    cue = system.balls[cue_id]
+    R = cue.params.R
+    c = cue.state.rvw[0][:2]
+    d = np.array([np.cos(np.radians(phi)), np.sin(np.radians(phi))])
+    best, hit = np.inf, None
+    for bid, b in system.balls.items():  # 중심 사이 거리가 2R 이 되는 첫 지점
+        if bid == cue_id or b.state.s not in ON_TABLE:
+            continue
+        rel = b.state.rvw[0][:2] - c
+        along = rel @ d
+        miss2 = rel @ rel - along ** 2
+        if along <= 0 or miss2 >= (2 * R) ** 2:
+            continue
+        t = along - np.sqrt((2 * R) ** 2 - miss2)
+        if 0 <= t < best:
+            best, hit = t, bid
+    lo, hi = np.array([R, R]), np.array([system.table.w - R, system.table.l - R])  # 쿠션에 닿는 수구 중심 범위
+    wall = min(((hi[i] if d[i] > 0 else lo[i]) - c[i]) / d[i] for i in (0, 1) if abs(d[i]) > 1e-9)
+    wall = max(wall, 0.0)
+    if hit is None or best > wall:
+        return {"path": (c, c + wall * d), "ghost": None, "ball": None, "obj": None, "cue": None}
+    g = c + best * d
+    b = system.balls[hit].state.rvw[0][:2]
+    n = (b - g) / np.linalg.norm(b - g)  # 맞은 공은 두 중심을 잇는 방향으로
+    tangent = d - (d @ n) * n  # 수구는 그와 직각으로 (얇게 맞을수록 많이)
+    length = 0.35
+    return {"path": (c, g), "ghost": g, "ball": hit, "obj": (b, b + n * length * max(d @ n, 0.25)),
+            "cue": (g, g + tangent * length)}
+
+
+def install_guide() -> None:
+    """내 차례에 조준·큐 당기는 동안 aim_guide 를 테이블 위에 그림 (설정 → 조준 가이드라인)."""
+    from panda3d.core import LineSegs, NodePath
+
+    holder = {"node": None, "key": None}
+
+    def clear():
+        if holder["node"] is not None:
+            holder["node"].removeNode()
+        holder.update(node=None, key=None)
+
+    def task(t):
+        game, mode = Global.game, Global.mode_mgr.mode if Global.mode_mgr else None
+        if (not options.O["guide"] or game is None or mode not in (Mode.aim, Mode.stroke)
+                or game.active_player.is_ai):
+            clear()
+            return t.cont
+        try:
+            from pooltool.ani.scene import visual
+
+            system = visual.multisystem.active
+            phi = (visual.cue.get_node("cue_stick_focus").getH() + 180) % 360
+            key = (round(phi, 3), tuple(np.round(system.balls[system.cue.cue_ball_id].state.rvw[0], 5)))
+            if key == holder["key"]:
+                return t.cont
+            g = aim_guide(system, phi)
+        except Exception:  # 장면이 바뀌는 중 등: 이번 프레임은 안 그림
+            clear()
+            return t.cont
+        clear()
+        z = system.balls[system.cue.cue_ball_id].params.R * 0.15  # 천 바로 위
+        ls = LineSegs("aim_guide")
+        ls.setThickness(2.0)
+
+        def seg(p, q, color):
+            ls.setColor(*color)
+            ls.moveTo(p[0], p[1], z)
+            ls.drawTo(q[0], q[1], z)
+
+        white = (1, 1, 1, 0.85)
+        seg(*g["path"], white)
+        if g["ghost"] is not None:
+            R = system.balls[system.cue.cue_ball_id].params.R
+            ring = [g["ghost"] + R * np.array([np.cos(a), np.sin(a)]) for a in np.linspace(0, 2 * np.pi, 25)]
+            for p, q in zip(ring, ring[1:]):
+                seg(p, q, white)
+            seg(*g["obj"], (1.0, 0.85, 0.2, 0.95))  # 맞은 공 방향
+            seg(*g["cue"], (0.6, 0.85, 1.0, 0.7))  # 수구 방향
+        node = NodePath(ls.create())
+        node.setTransparency(True)
+        node.setLightOff()
+        node.reparentTo(Global.render)
+        holder.update(node=node, key=key)
+        return t.cont
+
+    init = Game.__init__
+
+    def new_init(self, *a, **k):  # 창이 생긴 뒤에 매 프레임 작업 등록
+        init(self, *a, **k)
+        Global.task_mgr.add(task, "aim_guide")
+
+    Game.__init__ = new_init
+
+
 def install_players() -> None:
     """SESSION["make"]() 로 매 판 선수를 만듦. ai 가 있는 선수(PoolAI 또는 net.RemotePlayer) 차례면 자동으로 침."""
     pending = {"thread": None, "decision": None, "overlay": None, "cat": None, "ai_shot": False, "dead": False,
@@ -1184,6 +1282,7 @@ def main() -> None:
         resume=resume_game, leave=leave_game, ball_icon=ball_texture,
     ))
     install_players()
+    install_guide()
     remove_keys()
     install_rules()
     install_group_hud(tr=pool3d_ko.tr if not args.english else (lambda s: s))

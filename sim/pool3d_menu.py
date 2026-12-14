@@ -387,6 +387,9 @@ class _OptionsMenu(_Menu):
         self.section("조작")
         self.add_slider("조준 감도", options.O["aim"], *options.SENS, sens("aim"))
         self.add_slider("스트로크 감도", options.O["stroke"], *options.SENS, sens("stroke"))
+        self.add_button(_btn("조준 가이드라인", lambda: self._redraw(lambda v: options.O.update(guide=v),
+                                                              not options.O["guide"])),
+                        "켬" if options.O["guide"] else "끔")
         self.section("소리")
         self.add_slider("소리 크기", options.volume(), 0, 1, vol)
         self.section("화면")
