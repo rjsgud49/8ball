@@ -613,6 +613,8 @@ def install_guide() -> None:
     """내 차례에 조준·큐 당기는 동안 aim_guide 를 테이블 위에 그림 (설정 → 조준 가이드라인)."""
     from panda3d.core import LineSegs, NodePath
 
+    from sim.pool3d_menu import guide_of
+
     holder = {"node": None, "key": None}
 
     def clear():
@@ -622,7 +624,9 @@ def install_guide() -> None:
 
     def task(t):
         game, mode = Global.game, Global.mode_mgr.mode if Global.mode_mgr else None
-        if (not options.O["guide"] or game is None or mode not in (Mode.aim, Mode.stroke)
+        peer = SESSION["peer"]
+        on = guide_of(peer.rules) if peer is not None else options.O["guide"]  # 친구와 대전 = 방장 설정
+        if (not on or game is None or mode not in (Mode.aim, Mode.stroke)
                 or game.active_player.is_ai):
             clear()
             return t.cont
@@ -705,14 +709,15 @@ def install_players() -> None:
         finally:
             g.enforce_rules = keep
         Global.game.players = SESSION["make"]()
-        from sim.pool3d_menu import check_rules, load_rules, rules_summary
+        from sim.pool3d_menu import check_rules, guide_of, load_rules, rules_summary
         from pooltool.system.datatypes import multisystem
 
         # 친구와 대전 = 방장의 룰 (양쪽이 같은 값으로 물리·판정)
         rules = check_rules(peer.rules) if peer is not None else load_rules()
         apply_rules(Global.game, multisystem.active, rules)
         if peer is not None:
-            Global.game.log.add_msg(f"방장 룰: {rules_summary(rules)}")
+            guide = "켬" if guide_of(peer.rules) else "끔"
+            Global.game.log.add_msg(f"방장 룰: {rules_summary(rules)} · 유도선 {guide}")
 
     Game._create_system = _create_system
 
@@ -1267,9 +1272,9 @@ def main() -> None:
     elif args.host:
         srv = net.listen()
         print(f"방 만들기: 상대는 {net.address(srv)} 로 참가. 기다리는 중...", flush=True)
-        from sim.pool3d_menu import load_rules
+        from sim.pool3d_menu import host_rules
 
-        set_session(**net_session(net.host(args.name, srv=srv, rules=load_rules()), host=True))
+        set_session(**net_session(net.host(args.name, srv=srv, rules=host_rules()), host=True))
     elif args.join:
         set_session(**net_session(net.join(args.join, args.name), host=False))
 
