@@ -37,3 +37,25 @@ def test_rules_on_once(monkeypatch, tmp_path):
         assert settings.gameplay.enforce_rules is False
     finally:
         settings.gameplay.enforce_rules = keep
+
+
+def test_unused_keys_removed(monkeypatch):
+    """게임에 필요 없는 키(스페이스, 다시 보기, 샷 취소, 다른 공 치기, 재생 조작)는 등록 안 함. 다른 키는 그대로."""
+    from pooltool.ani import tasks
+    from pooltool.ani.action import Action
+
+    got = []
+    monkeypatch.setattr(tasks, "register_event", lambda seq, func, args=None: got.append(seq))
+    M.remove_keys()
+    tasks.register_event("space", print)
+    for seq, act in [("space", Action.exec_shot), ("space-up", Action.exec_shot), ("r", Action.restart_ani),
+                     ("p-up", Action.prev_shot), ("n-up", Action.next_shot), ("z", Action.undo_shot),
+                     ("q", Action.pick_ball), ("arrow_left", Action.rewind), ("s", Action.stroke), ("a", Action.aim)]:
+        tasks.register_event(seq, print, [act, True])
+
+    def change_speed(x):
+        pass
+
+    tasks.register_event("arrow_up", change_speed, [2.0])
+    tasks.register_event("escape", print)
+    assert got == ["s", "a", "escape"]
