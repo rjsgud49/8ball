@@ -1,22 +1,25 @@
 """pooltool 8볼 1:1 네트워크 대전 (방 만들기 / IP 참가, 서버 없음). TCP 한 줄 = JSON 메시지 하나.
-방장 = Player 1 (먼저 브레이크). 샷마다 친 쪽이 큐 값 + 치기 직전 모든 공 위치를 보냄 → 받는 쪽은 위치를 맞추고 같은 샷을 시뮬.
-랙은 방장이 보낸 시드로 양쪽이 같게 만듦.
-shortcut: 같은 샷의 결과(들어간 공)는 양쪽이 각자 계산 → 부동소수 차이로 아주 드물게 어긋날 수 있음. 어긋나면 방장 결과를 보내 덮어쓰는 동기화로.
+방장 = Player 1 (먼저 브레이크). 샷마다 친 쪽이 큐 값 + 치기 직전 모든 공 위치를 보내고 (shot),
+계산이 끝나면 결과 = 공마다 움직임 기록 + 이벤트를 보냄 (result). 받는 쪽은 직접 계산하지 않고 그 결과를 그대로 씀
+→ CPU·설정이 달라 물리 계산이 조금 달라도 들어간 공과 차례가 양쪽에서 같음. 랙은 방장이 보낸 시드로 같게 만듦.
 """
 from __future__ import annotations
 
+import atexit
+import base64
 import json
 import queue
 import random
 import socket
 import threading
 import time
+import zlib
 from collections import defaultdict
 
 PORT = 50555
 PORTS = (PORT, 41555, 32555, 23555, 0)  # Windows 가 포트 대역을 예약해 막는 경우가 있음 → 차례로, 마지막은 OS 가 고른 빈 포트
-VERSION = 2  # 2: ping (상대가 말없이 사라져도 알아챔)
-PING, LAG, DEAD = 3.0, 6.0, 15.0  # 초: ping 간격 / 이만큼 조용하면 통신 불량 (치기 막음) / 끊긴 것으로
+VERSION = 3  # 2: ping (상대가 말없이 사라져도 알아챔), 3: 샷 결과를 친 쪽이 보냄 + 끊겨도 다시 이음
+PING, LAG, DROP, GONE = 1.0, 4.0, 8.0, 60.0  # 초: ping 간격 / 이만큼 조용하면 통신 불량 (치기 막음) / 끊고 다시 잇기 / 포기
 
 
 def local_ip() -> str:
@@ -32,42 +35,165 @@ def local_ip() -> str:
 
 
 class Peer:
-    def __init__(self, sock: socket.socket, f, name: str, peer_name: str, seed: int) -> None:
-        self.sock, self.name, self.peer_name, self.seed = sock, name, peer_name, seed
-        self.boxes: dict[str, queue.Queue] = defaultdict(queue.Queue)  # 메시지 종류별 (기다리는 동안 다른 종류를 버리지 않게)
-        self.closed = False
-        self._file = f  # 인사 때 쓴 버퍼 그대로 (새로 만들면 이미 읽어 둔 데이터를 잃음)
-        self.last = time.monotonic()  # 마지막으로 뭐라도 받은 때
-        threading.Thread(target=self._read, daemon=True).start()
-        threading.Thread(target=self._ping, daemon=True).start()
+    """한 판 동안의 상대. 연결이 끊겨도 GONE 초 동안은 다시 이어 붙임 (참가자가 방장에게 다시 접속).
+    ping 말고는 메시지마다 번호(s)를 붙이고 상대가 받았다고(ack) 할 때까지 보관 → 다시 이어지면 못 받은 것부터 다시 보냄."""
 
-    def _read(self) -> None:
+    def __init__(self, sock: socket.socket, f, name: str, peer_name: str, seed: int, sid: str,
+                 srv: socket.socket | None = None, addr: tuple | None = None) -> None:
+        self.name, self.peer_name, self.seed, self.sid = name, peer_name, seed, sid
+        self.boxes: dict[str, queue.Queue] = defaultdict(queue.Queue)  # 메시지 종류별 (기다리는 동안 다른 종류를 버리지 않게)
+        self.closed = False  # 완전히 끝 (상대가 나감 / GONE 초 동안 못 이음)
+        self.up = False  # 지금 연결돼 있음
+        self.down_since = 0.0
+        self.rules: dict | None = None
+        self.last = time.monotonic()  # 마지막으로 뭐라도 받은 때
+        self._lock = threading.Lock()  # 보내기·다시 이어 붙이기 (줄이 섞이거나 순서가 바뀌지 않게)
+        self._sock = None
+        self._gen = 0  # 연결 번호: 예전 연결의 읽기 스레드가 끝나도 새 연결을 끊긴 걸로 보지 않게
+        self._seq = 0  # 내가 보낸 마지막 번호
+        self._got = 0  # 상대에게서 받은 마지막 번호
+        self._out: list[tuple[int, dict]] = []  # 상대가 아직 받았다고 안 한 메시지
+        self._srv, self._addr = srv, addr  # 방장: 다시 접속을 받을 소켓 / 참가자: 다시 접속할 주소
+        self._attach(sock, f, 0)
+        threading.Thread(target=self._ping, daemon=True).start()
+        if srv is not None:
+            threading.Thread(target=self._accept, daemon=True).start()
+        atexit.register(self.close)  # 창을 닫아 끝나도 상대가 GONE 초나 기다리지 않게 bye
+
+    def _attach(self, sock: socket.socket, f, peer_got: int) -> None:
+        """새 연결로 바꾸고, 상대가 못 받은 메시지를 순서대로 다시 보냄."""
+        sock.settimeout(None)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)  # 작은 메시지를 모았다 보내지 않음 (최대 0.2초 지연)
+        with self._lock:
+            old, self._sock = self._sock, sock
+            self._gen += 1
+            gen = self._gen
+            self._out = [(s, m) for s, m in self._out if s > peer_got]
+            self.up, self.last = True, time.monotonic()
+            try:
+                for _, m in self._out:
+                    sock.sendall(_line(m))
+            except OSError:
+                pass  # 읽기 스레드가 곧 끊김을 알아챔
+        if gen > 1:
+            log("reconnected, resent", len(self._out))
+        _shut(old)  # 한쪽만 끊김을 먼저 알아챈 경우의 예전 연결
+        threading.Thread(target=self._read, args=(sock, f, gen), daemon=True).start()
+
+    def _read(self, sock, f, gen: int) -> None:
         try:
-            for line in self._file:
+            for line in f:
                 self.last = time.monotonic()
                 msg = json.loads(line)
-                if msg.get("t") != "ping":
-                    self.boxes[msg.get("t", "")].put(msg)
-        except (OSError, ValueError):
-            pass
-        self.closed = True
+                if "ack" in msg:
+                    with self._lock:
+                        self._out = [(s, m) for s, m in self._out if s > msg["ack"]]
+                t = msg.get("t", "")
+                if t == "bye":
+                    log("opponent left")
+                    self.closed = True
+                    break
+                if t == "ping":
+                    continue
+                s = msg.get("s", 0)
+                if s <= self._got:  # 다시 이어지며 두 번 온 것
+                    continue
+                self._got = s
+                self.boxes[t].put(msg)
+        except (OSError, ValueError) as e:
+            log("connection read ended:", type(e).__name__, e)
+        self._lost(gen)
+
+    def _lost(self, gen: int) -> None:
+        """이 연결은 버리고 다시 잇기 시작 (Windows 는 소켓을 닫아도 막혀 있는 읽기가 안 깨어날 때가 있어 기다리지 않음)."""
+        with self._lock:
+            if gen != self._gen or self.closed:
+                return
+            self._gen += 1  # 예전 연결의 읽기 스레드가 나중에 끝나도 무시
+            self.up, self.down_since = False, time.monotonic()
+            sock, self._sock = self._sock, None
+        _shut(sock)
+        log("connection lost, waiting to reconnect")
+        if self._addr is not None:
+            threading.Thread(target=self._redial, daemon=True).start()
+
+    def _redial(self) -> None:
+        """참가자: 방장에게 다시 접속될 때까지 계속 시도."""
+        while not self.up and not self.closed:
+            try:
+                sock = socket.create_connection(self._addr, timeout=3)
+                sock.settimeout(5)
+                sock.sendall(_line({"t": "resume", "v": VERSION, "sid": self.sid, "got": self._got}))
+                f = sock.makefile("r", encoding="utf-8")
+                got = json.loads(f.readline() or "{}")
+                if got.get("t") == "resume" and got.get("sid") == self.sid:
+                    self._attach(sock, f, got["got"])
+                    return
+                sock.close()
+            except ConnectionRefusedError:  # 방장 PC 는 닿는데 포트가 닫힘 = 방장이 게임을 나감
+                log("redial refused: host left")
+                self.close()
+                return
+            except (OSError, ValueError) as e:
+                log("redial failed:", type(e).__name__)
+            time.sleep(1.0)
+
+    def _accept(self) -> None:
+        """방장: 대전 내내 같은 포트에서 다시 접속을 받음 (한쪽만 끊김을 먼저 알아챈 경우도 새 연결로 바꿈)."""
+        srv = self._srv
+        srv.settimeout(1.0)
+        while not self.closed:
+            try:
+                sock, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            try:
+                sock.settimeout(5)
+                f = sock.makefile("r", encoding="utf-8")
+                got = json.loads(f.readline() or "{}")
+                if got.get("t") == "resume" and got.get("v") == VERSION and got.get("sid") == self.sid:
+                    sock.sendall(_line({"t": "resume", "sid": self.sid, "got": self._got}))
+                    self._attach(sock, f, got["got"])
+                    continue
+            except (OSError, ValueError):
+                pass
+            sock.close()  # 다른 사람·다른 대전
 
     def _ping(self) -> None:
-        """와이파이 끊김·강제 종료는 TCP 가 알려 주지 않음 → 서로 ping, DEAD 초 동안 조용하면 끊긴 것."""
+        """와이파이 끊김은 TCP 가 알려 주지 않음 → 서로 ping. DROP 초 조용하면 끊고 다시 잇기, GONE 초 못 이으면 끝."""
         while not self.closed:
             self.send({"t": "ping"})
             time.sleep(PING)
-            if time.monotonic() - self.last > DEAD:
+            now = time.monotonic()
+            if self.up and now - self.last > DROP:
+                log(f"silent {now - self.last:.1f}s, dropping connection")
+                self._lost(self._gen)
+            elif not self.up and now - self.down_since > GONE:
+                log("could not reconnect, giving up")
                 self.close()
 
     def send(self, msg: dict) -> None:
-        try:
-            self.sock.sendall((json.dumps(msg) + "\n").encode("utf-8"))
-        except OSError:
-            self.closed = True
+        with self._lock:
+            if msg["t"] == "ping":
+                msg = {**msg, "ack": self._got}
+            else:
+                self._seq += 1
+                msg = {**msg, "s": self._seq}
+                self._out.append((self._seq, msg))
+            if not self.up or self.closed:
+                return  # 다시 이어지면 보냄
+            try:
+                self._sock.sendall(_line(msg))
+            except OSError:
+                gen = self._gen
+            else:
+                return
+        self._lost(gen)
 
     def wait(self, kind: str) -> dict:
-        """kind 메시지가 올 때까지 대기. 연결이 끊기면 {"t": "bye"}."""
+        """kind 메시지가 올 때까지 대기 (끊겨도 다시 이어지길 기다림). 완전히 끝나면 {"t": "bye"}."""
         while True:
             try:
                 return self.boxes[kind].get(timeout=0.2)
@@ -81,24 +207,50 @@ class Peer:
         except queue.Empty:
             return None
 
+    def ready(self, kind: str) -> bool:
+        return not self.boxes[kind].empty()
+
     def drain(self, kind: str) -> None:
         while self.poll(kind) is not None:
             pass
 
     def close(self) -> None:
-        self.closed = True
-        try:
-            self.sock.shutdown(socket.SHUT_RDWR)  # makefile 이 소켓을 잡고 있으면 close() 만으론 상대에게 끊김이 안 감
-        except OSError:
-            pass
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+        """나감: 상대에게 bye (다시 접속을 기다리지 않게) 후 끊음."""
+        if self.closed and self._sock is None:
+            return
+        with self._lock:
+            if self.up and not self.closed:
+                try:
+                    self._sock.settimeout(1)
+                    self._sock.sendall(_line({"t": "bye"}))
+                except OSError:
+                    pass
+            self.closed = True
+            sock, self._sock = self._sock, None
+        _shut(sock)
+        if self._srv is not None:
+            self._srv.close()
+
+
+def _line(msg: dict) -> bytes:
+    return (json.dumps(msg) + "\n").encode("utf-8")
+
+
+def _shut(sock) -> None:
+    if sock is None:
+        return
+    try:
+        sock.shutdown(socket.SHUT_RDWR)  # makefile 이 소켓을 잡고 있으면 close() 만으론 상대에게 끊김이 안 감
+    except OSError:
+        pass
+    try:
+        sock.close()
+    except OSError:
+        pass
 
 
 def _hello(sock: socket.socket, msg: dict):
-    sock.sendall((json.dumps(msg) + "\n").encode("utf-8"))
+    sock.sendall(_line(msg))
     f = sock.makefile("r", encoding="utf-8")
     line = f.readline()
     if not line:
@@ -142,7 +294,7 @@ def address(srv: socket.socket) -> str:
 
 
 def host(name: str, port: int | None = None, timeout: float | None = None, stop: threading.Event | None = None,
-         token: str | None = None, verify=None, srv: socket.socket | None = None) -> Peer:
+         token: str | None = None, verify=None, srv: socket.socket | None = None, rules: dict | None = None) -> Peer:
     """방 만들기: 한 명이 접속할 때까지 대기 (stop 이 켜지면 중단). token/verify = Firebase 로그인 (sim/pool3d_auth).
     srv = listen() 으로 미리 연 소켓 (주소를 먼저 보여 주려고). 없으면 port(없으면 PORTS) 로 엶."""
     if srv is None:
@@ -160,11 +312,15 @@ def host(name: str, port: int | None = None, timeout: float | None = None, stop:
                 waited += 0.5
                 if timeout is not None and waited >= timeout:
                     raise
-    finally:
+        seed, sid = random.randrange(1 << 30), f"{random.getrandbits(64):016x}"
+        got, f = _hello(sock, {"t": "hello", "v": VERSION, "name": name, "seed": seed, "sid": sid, "token": token,
+                               "rules": rules})
+        peer = Peer(sock, f, name, _check(sock, got, verify), seed, sid, srv=srv)  # srv 는 다시 접속용으로 계속 엶
+    except BaseException:
         srv.close()
-    seed = random.randrange(1 << 30)
-    got, f = _hello(sock, {"t": "hello", "v": VERSION, "name": name, "seed": seed, "token": token})
-    return Peer(sock, f, name, _check(sock, got, verify), seed)
+        raise
+    peer.rules = rules  # 이번 대전의 룰 = 방장 것 (None = 기본)
+    return peer
 
 
 def join(ip: str, name: str, port: int = PORT, timeout: float = 10.0, token: str | None = None, verify=None) -> Peer:
@@ -175,7 +331,9 @@ def join(ip: str, name: str, port: int = PORT, timeout: float = 10.0, token: str
     sock = socket.create_connection((ip.strip(), port), timeout=timeout)
     sock.settimeout(None)
     got, f = _hello(sock, {"t": "hello", "v": VERSION, "name": name, "token": token})
-    return Peer(sock, f, name, _check(sock, got, verify), int(got["seed"]))
+    peer = Peer(sock, f, name, _check(sock, got, verify), int(got["seed"]), got["sid"], addr=(ip.strip(), port))
+    peer.rules = got.get("rules")  # 방장의 룰 (검사는 적용할 때 sim/pool3d_menu.check_rules)
+    return peer
 
 
 def snapshot(system) -> dict:
@@ -197,6 +355,49 @@ def shot_msg(system, game) -> dict:
             "balls": snapshot(system)}
 
 
+def result_msg(system, n: int) -> dict:
+    """친 쪽의 판정 재료: 이벤트(종류·공 번호·시간) + 공마다 최종 상태. 압축해서 브레이크도 수십 KB.
+    공 움직임 전체(브레이크 8MB)는 안 보냄 → 애니메이션은 받는 쪽이 직접 계산한 것."""
+    ev = [[str(e.event_type), [[a.id, str(a.agent_type)] for a in e.agents], float(e.time)] for e in system.events]
+    final = {bid: [b.state.rvw.tolist(), int(b.state.s), float(b.state.t)] for bid, b in system.balls.items()}
+    z = zlib.compress(json.dumps({"events": ev, "final": final, "t": float(system.t)}).encode("utf-8"), 6)
+    return {"t": "result", "n": n, "z": base64.b64encode(z).decode("ascii")}
+
+
+def apply_result(system, msg: dict) -> list[str]:
+    """받는 쪽이 계산한 system 의 이벤트·최종 상태를 친 쪽 것으로 바꿈. 최종 상태가 달랐던 공 번호를 돌려줌."""
+    import numpy as np
+    from pooltool.events.datatypes import Agent, AgentType, Event, EventType
+    from pooltool.objects.ball.datatypes import BallState
+
+    d = json.loads(zlib.decompress(base64.b64decode(msg["z"])))
+    system.events = [Event(EventType(t), tuple(Agent(id=i, agent_type=AgentType(k)) for i, k in agents), tm)
+                     for t, agents, tm in d["events"]]
+    moved = []
+    for bid, (rvw, s, t) in d["final"].items():
+        b = system.balls[bid]
+        rvw = np.array(rvw, dtype=np.float64)
+        if not (np.array_equal(b.state.rvw, rvw) and b.state.s == s):
+            moved.append(bid)
+        b.state = BallState(rvw=rvw, s=s, t=t)
+    system.t = d["t"]
+    return moved
+
+
+LOG: list = [None]  # 진단 로그 파일 경로 (pool3d 가 정함). 딜레이·멈춤 원인 찾기용
+
+
+def log(*a) -> None:
+    path = LOG[0]
+    if path is None:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03d} " + " ".join(map(str, a)) + "\n")
+    except OSError:
+        pass
+
+
 class RemotePlayer:
     """pooltool AIPlayer 자리에 끼우는 원격 상대: decide() 는 상대가 친 샷이 올 때까지 기다림."""
 
@@ -209,6 +410,7 @@ class RemotePlayer:
         from sim.pool3d_ai import Decision
 
         msg = self.peer.wait("shot")
+        log("shot received", getattr(game, "shot_number", None), msg["t"])
         if msg["t"] == "bye":
             raise ConnectionError("상대 연결 끊김")
         act = pt.ai.action.Action(V0=msg["V0"], phi=msg["phi"], theta=msg["theta"], a=msg["a"], b=msg["b"])

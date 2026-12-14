@@ -49,6 +49,7 @@ KO = {
     "Waiting for opponent...": "상대를 기다리는 중...",
     "Waiting for opponent's connection...": "상대 연결을 기다리는 중... (그동안 칠 수 없음)",
     "Opponent disconnected. Esc = menu": "상대 연결이 끊어졌습니다. Esc = 메뉴",
+    "Opponent connection lost. Reconnecting...": "상대 연결이 끊김 — 다시 연결하는 중... (최대 1분, 그동안 칠 수 없음)",
     # 도움말 (h)
     "Exit": "나가기", "Leave - [escape]": "설정 · 나가기 - [esc]",
     "Camera controls": "카메라", "Rotate - [mouse]": "회전 - [마우스]", "Pan - [hold v + mouse]": "이동 - [v 누른 채 마우스]",

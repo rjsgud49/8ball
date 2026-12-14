@@ -18,3 +18,22 @@ def test_force_eight_ball_on_fresh_settings(monkeypatch, tmp_path):
         assert "table_name: 7 Ft Showood" in (tmp_path / "general.yaml").read_text()
     finally:
         settings.gameplay.game_type, settings.gameplay.table_name = keep
+
+
+def test_rules_on_once(monkeypatch, tmp_path):
+    """새 PC: pooltool 기본은 규칙 꺼짐 → 처음 한 번 켬. 사용자가 다시 끄면 그대로 둠."""
+    import sim.pool3d_auth as auth
+
+    monkeypatch.setattr(settings, "path", tmp_path / "general.yaml")
+    monkeypatch.setattr(auth, "STATE", tmp_path / "pool3d" / "account.json")
+    keep = settings.gameplay.enforce_rules
+    try:
+        settings.gameplay.enforce_rules = False
+        M.default_rules_on()
+        assert settings.gameplay.enforce_rules is True
+        with settings.write() as s:
+            s.gameplay.enforce_rules = False
+        M.default_rules_on()
+        assert settings.gameplay.enforce_rules is False
+    finally:
+        settings.gameplay.enforce_rules = keep
