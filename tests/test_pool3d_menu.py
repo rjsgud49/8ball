@@ -83,3 +83,10 @@ def test_main_menu_lines():
     assert M.account_button() == "닉"  # 이메일은 메인 화면에 안 보임
     M.S.acct = None
     assert "로그인" in M.account_button()
+
+
+def test_check_rules_rejects_bad_values():
+    """상대가 보낸 룰도 메뉴에 있는 값만 (이상하면 그 항목은 기본)."""
+    base = M.check_rules(None)
+    assert M.check_rules({"cloth": "fast", "cushion": "rocket", "x": 1}) == base | {"cloth": "fast"}
+    assert M.check_rules("garbage") == base

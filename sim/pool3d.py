@@ -41,6 +41,7 @@ from pooltool.ani.animate import Game  # noqa: E402
 from pooltool.ani.globals import Global  # noqa: E402
 from pooltool.ani.action import Action  # noqa: E402
 from pooltool.ani.modes.aim import AimMode  # noqa: E402
+from pooltool.ani.modes.shot import ShotMode  # noqa: E402
 from pooltool.ani.modes.stroke import StrokeMode  # noqa: E402
 from pooltool.ani.modes.datatypes import Mode  # noqa: E402
 from pooltool.config import settings  # noqa: E402
@@ -155,7 +156,15 @@ def prebuild_shot_animation() -> None:
 
     def run_simulation(self, system, task):
         pre.clear()
+        peer, game, t0 = SESSION["peer"], Global.game, time.monotonic()
         simulate(system, engine=SimulationEngine(is_3d=settings.gameplay.three_dimensional), inplace=True)
+        if peer is not None and game is not None:  # 상대 화면 애니메이션은 상대가 직접 계산, 판정은 친 쪽 결과로
+            n, mine = game.shot_number, not game.active_player.is_ai
+            if mine:
+                msg = net.result_msg(system, n)
+                peer.send(msg)
+            net.log("simulated", n, "mine" if mine else "theirs", f"{time.monotonic() - t0:.2f}s",
+                    len(system.events), "events", f"{len(msg['z']) // 1024}KB sent" if mine else "")
         try:
             scene = self.scene
             if not scene.is_parallel_mode:
@@ -589,49 +598,70 @@ def install_players() -> None:
         # 이전 판에서 생각 중이던 AI/상대 대기는 버림 (gen 이 바뀌면 결과 무시)
         pending.update(thread=None, decision=None, dead=False, ai_shot=False, gen=pending["gen"] + 1)
         clear_overlay()
-        create(self)
+        g = settings.gameplay
+        keep = g.enforce_rules
+        if peer is not None:  # 한쪽만 규칙이 꺼져 있으면 차례 판단이 갈려 둘 다 상대를 기다리며 멈춤
+            g.enforce_rules = True
+        try:
+            create(self)
+        finally:
+            g.enforce_rules = keep
         Global.game.players = SESSION["make"]()
-        from sim.pool3d_menu import load_rules
+        from sim.pool3d_menu import check_rules, load_rules, rules_summary
         from pooltool.system.datatypes import multisystem
 
-        apply_rules(Global.game, multisystem.active, None if peer is not None else load_rules())
+        # 친구와 대전 = 방장의 룰 (양쪽이 같은 값으로 물리·판정)
+        rules = check_rules(peer.rules) if peer is not None else load_rules()
+        apply_rules(Global.game, multisystem.active, rules)
+        if peer is not None:
+            Global.game.log.add_msg(f"방장 룰: {rules_summary(rules)}")
 
     Game._create_system = _create_system
 
     from direct.showbase.DirectObject import DirectObject
 
     listener = DirectObject()  # Global.base 의 close-scene 핸들러를 덮어쓰지 않게 따로
-    listener.accept("close-scene", clear_overlay)  # Esc 로 나가면 "AI thinking..." 등 지움
+    listener.accept("close-scene", lambda: (clear_overlay(), clear_lag_note()))  # Esc 로 나가면 "AI thinking..." 등 지움
     pending["listener"] = listener
 
     aim_task = AimMode.aim_task
 
     def disconnected() -> None:
         pending["dead"] = True
+        net.log("disconnected")
         clear_overlay()
+        clear_lag_note()
         pending["overlay"] = autils.TextOverlay(title="Opponent disconnected. Esc = menu", frame_color=(0, 0, 0, 0.5),
                                                 title_pos=(0, 0, 0.6), text_scale=0.05)
         pending["overlay"].show()
 
-    lag_note = [None]
+    lag_note = [None]  # (문구, 오버레이)
+
+    def clear_lag_note() -> None:
+        if lag_note[0]:
+            lag_note[0][1].hide()
+        lag_note[0] = None
 
     def peer_unreachable() -> bool:
-        """네트워크 대전에서 상대가 나갔거나 net.LAG 초 넘게 아무 응답이 없으면 True → 치지 못하게."""
+        """네트워크 대전에서 상대가 나갔거나, 끊겨서 다시 잇는 중이거나, net.LAG 초 넘게 응답이 없으면 True → 치지 못하게."""
         peer = SESSION["peer"]
         if peer is None:
             return False
         if peer.closed and not pending["dead"]:
             disconnected()
-        lagging = not peer.closed and time.monotonic() - peer.last > net.LAG
-        if lagging != (lag_note[0] is not None):
-            if lagging:
-                lag_note[0] = autils.TextOverlay(title="Waiting for opponent's connection...",
-                                                 frame_color=(0, 0, 0, 0.5), title_pos=(0, 0, 0.6), text_scale=0.05)
-                lag_note[0].show()
-            else:
-                lag_note[0].hide()
-                lag_note[0] = None
-        return peer.closed or lagging
+        note = None
+        if not peer.closed and not peer.up:
+            note = "Opponent connection lost. Reconnecting..."
+        elif not peer.closed and time.monotonic() - peer.last > net.LAG:
+            note = "Waiting for opponent's connection..."
+        if note != (lag_note[0][0] if lag_note[0] else None):
+            net.log(note or "opponent back", f"{time.monotonic() - peer.last:.1f}s")
+            clear_lag_note()
+            if note:  # "상대를 기다리는 중" 문구(0.6)와 안 겹치게 조금 아래
+                o = autils.TextOverlay(title=note, frame_color=(0, 0, 0, 0.5), title_pos=(0, 0, 0.45), text_scale=0.05)
+                o.show()
+                lag_note[0] = (note, o)
+        return peer.closed or note is not None
 
     def auto_aim_task(self, task):
         game = Global.game
@@ -642,6 +672,7 @@ def install_players() -> None:
             return aim_task(self, task)
         if pending["dead"]:
             return task.cont
+        peer_unreachable()  # 상대 차례에도 끊김·재연결 중을 보여 줌
         if pending["thread"] is None:  # 계산/대기는 별도 스레드 (화면 안 멈추게)
             system = self.scene.multisystem.active
             gen = pending["gen"]
@@ -702,6 +733,17 @@ def install_players() -> None:
         return stroke_task(self, task)
 
     StrokeMode.stroke_task = guarded_stroke_task
+    view_task = ShotMode.shot_view_task
+
+    def guarded_view_task(self, task):  # 상대 샷: 결과가 올 때까지 다음 차례로 안 넘김 (화면을 멈추고 기다리지 않게)
+        peer, game = SESSION["peer"], Global.game
+        if (peer is not None and game is not None and game.active_player.is_ai and not peer.closed
+                and not peer.ready("result") and (self.keymap[Action.aim] or self.playback.finished)):
+            peer_unreachable()
+            return task.cont
+        return view_task(self, task)
+
+    ShotMode.shot_view_task = guarded_view_task
 
     strike = System.strike
 
@@ -710,6 +752,7 @@ def install_players() -> None:
         game, peer = Global.game, SESSION["peer"]
         if peer is not None and game is not None and not game.active_player.is_ai:
             peer.send(net.shot_msg(self, game))
+            net.log("shot sent", game.shot_number)
 
     System.strike = send_strike
 
@@ -717,6 +760,18 @@ def install_players() -> None:
 
     def process_and_advance(self, shot):
         shooter = self.active_player
+        peer = SESSION["peer"]
+        if peer is not None and shooter.is_ai:  # 상대 샷: 판정은 상대 PC 의 결과로 (계산이 조금 달라도 차례가 갈리지 않게)
+            t0 = time.monotonic()
+            msg = peer.wait("result")  # 보통 애니메이션이 끝나기 전에 이미 와 있음
+            if msg["t"] == "result":
+                from pooltool.ani.scene import visual
+
+                moved = net.apply_result(shot, msg)
+                for bid in moved:  # 드물게 계산이 달랐던 공: 친 쪽 최종 위치로 옮김
+                    visual.balls[bid].set_render_state_as_object_state()
+                net.log("result applied", self.shot_number, "remote n", msg["n"], f"waited {time.monotonic() - t0:.2f}s",
+                        "differs:", moved or "none")
         advance(self, shot)  # GUI 에서만 불림 (AI 의 가상 샷은 process_shot 만 씀) → 실제 결과만 학습
         info, ai = self.shot_info, SESSION["ai"]
         if ai is not None and shooter.ai is ai and pending["ai_shot"]:
@@ -733,7 +788,7 @@ CUSHION = {"normal": None, "bouncy": 0.93, "dead": 0.72}  # 쿠션 반발 계수
 
 
 def apply_rules(game, system, rules: dict | None) -> None:
-    """룰 설정을 이번 판에 적용. None = 기본 규칙 (네트워크 대전: 양쪽 물리가 같아야 함).
+    """룰 설정을 이번 판에 적용. None = 기본 규칙 (네트워크 대전은 방장 것을 양쪽이 같이 씀).
     판마다 game 에 기억 → AI 가 판을 복사해 미리 쳐 볼 때도 같은 규칙."""
     import attrs
 
@@ -964,6 +1019,17 @@ def manual_session(name: str) -> dict:
 
 
 def net_session(peer: "net.Peer", host: bool) -> dict:
+    import platform
+
+    net.LOG[0] = ROOT / "out" / "pool3d_net.log"
+    try:  # 판마다 새로 (이전 것은 .old 로 하나만 남김)
+        net.LOG[0].parent.mkdir(exist_ok=True)
+        if net.LOG[0].exists():
+            net.LOG[0].replace(net.LOG[0].with_suffix(".old.log"))
+    except OSError:
+        pass
+    net.log("connected", "host" if host else "guest", peer.name, "vs", peer.peer_name, "protocol", net.VERSION,
+            "cpu", platform.processor(), "3d", settings.gameplay.three_dimensional, "rules", peer.rules)
     remote = net.RemotePlayer(peer)
     host_name, guest_name = (peer.name, peer.peer_name) if host else (peer.peer_name, peer.name)
     if guest_name == host_name:  # pooltool 은 점수를 이름으로 구분 → 같으면 꼬임
@@ -985,6 +1051,18 @@ def default_2d_physics() -> None:
     if not mark.exists():
         with settings.write() as s:
             s.gameplay.three_dimensional = False
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
+
+
+def default_rules_on() -> None:
+    """pooltool 기본은 '규칙 적용' 꺼짐 (자유 연습: 친 사람이 계속 침) → 처음 한 번만 켬 (설정에서 끌 수 있음)."""
+    from sim.pool3d_auth import STATE
+
+    mark = STATE.parent / "rules_default_on"
+    if not mark.exists():
+        with settings.write() as s:
+            s.gameplay.enforce_rules = True
         mark.parent.mkdir(parents=True, exist_ok=True)
         mark.touch()
 
@@ -1031,6 +1109,7 @@ def main() -> None:
     readable_overlays()
     install_pause()
     default_2d_physics()
+    default_rules_on()
     default_60fps()
     loading_screen()
     stroke_while_calculating()
@@ -1048,7 +1127,9 @@ def main() -> None:
     elif args.host:
         srv = net.listen()
         print(f"방 만들기: 상대는 {net.address(srv)} 로 참가. 기다리는 중...", flush=True)
-        set_session(**net_session(net.host(args.name, srv=srv), host=True))
+        from sim.pool3d_menu import load_rules
+
+        set_session(**net_session(net.host(args.name, srv=srv, rules=load_rules()), host=True))
     elif args.join:
         set_session(**net_session(net.join(args.join, args.name), host=False))
 

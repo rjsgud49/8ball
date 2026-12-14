@@ -28,7 +28,7 @@ from sim.pool3d_auth import STATE, Auth, AuthError, api_key
 
 LEVELS = {"쉬움": 1.5, "보통": 0.5, "어려움": 0.2}
 
-# 룰 설정 (AI 대전·같은 PC 2인에 적용. 친구와 대전은 양쪽 물리가 같아야 해서 항상 기본 규칙)
+# 룰 설정 (AI 대전·같은 PC 2인에 적용. 친구와 대전은 방장의 룰 → 참가자에게 보내 양쪽이 같게)
 RULES_PATH = STATE.parent / "rules.json"
 RULE_CHOICES = {  # 키: (이름, [(값, 보이는 글자)...]) — 첫 값이 기본
     "call_shot": ("콜샷", [(True, "켬 (넣을 공·포켓 지정)"), (False, "끔 (자기 공 아무거나)")]),
@@ -39,14 +39,19 @@ RULE_CHOICES = {  # 키: (이름, [(값, 보이는 글자)...]) — 첫 값이 �
 }
 
 
-def load_rules() -> dict:
+def check_rules(saved) -> dict:
+    """기본 규칙 + saved 중 메뉴에 있는 값만 (파일이 깨졌거나 상대가 이상한 값을 보내도 안전)."""
     rules = {k: v[1][0][0] for k, v in RULE_CHOICES.items()}
-    try:
-        saved = json.loads(RULES_PATH.read_text(encoding="utf-8"))
+    if isinstance(saved, dict):
         rules.update({k: v for k, v in saved.items() if k in RULE_CHOICES and v in [c for c, _ in RULE_CHOICES[k][1]]})
-    except (OSError, ValueError):
-        pass
     return rules
+
+
+def load_rules() -> dict:
+    try:
+        return check_rules(json.loads(RULES_PATH.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return check_rules(None)
 
 
 def rules_summary(rules: dict) -> str:
@@ -480,7 +485,7 @@ class RulesMenu(_Menu):
 
     def populate(self) -> None:
         self.head()
-        self.add_text(MenuText.create(text="누르면 바뀝니다. 다음 판부터 적용 (친구와 대전은 항상 기본 규칙)."))
+        self.add_text(MenuText.create(text="누르면 바뀝니다. 다음 판부터 적용 (친구와 대전은 방을 만든 사람의 룰)."))
         rules = load_rules()
         for key, (label, choices) in RULE_CHOICES.items():
             values = [v for v, _ in choices]
@@ -536,7 +541,8 @@ class NetMenu(_Menu):
 
             def wait():
                 try:
-                    h["res"]["peer"] = net.host(name, stop=h["stop"], token=token, verify=verify, srv=srv)
+                    h["res"]["peer"] = net.host(name, stop=h["stop"], token=token, verify=verify, srv=srv,
+                                                    rules=load_rules())
                 except (OSError, ConnectionError) as e:
                     h["res"]["err"] = e
 
