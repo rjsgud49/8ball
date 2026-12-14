@@ -47,6 +47,7 @@ class Peer:
         self.down_since = 0.0
         self.rules: dict | None = None
         self.last = time.monotonic()  # 마지막으로 뭐라도 받은 때
+        self.rtt: float | None = None  # 핑: 내 ping 이 상대에게 갔다 돌아오기까지 (초). 상대가 v1.0.6 이하면 안 잼
         self._lock = threading.Lock()  # 보내기·다시 이어 붙이기 (줄이 섞이거나 순서가 바뀌지 않게)
         self._sock = None
         self._gen = 0  # 연결 번호: 예전 연결의 읽기 스레드가 끝나도 새 연결을 끊긴 걸로 보지 않게
@@ -94,6 +95,11 @@ class Peer:
                     self.closed = True
                     break
                 if t == "ping":
+                    if "ts" in msg:  # 보낸 시각을 그대로 돌려줌 → 상대가 왕복 시간을 잼
+                        self.send({"t": "pong", "ts": msg["ts"]})
+                    continue
+                if t == "pong":
+                    self.rtt = time.monotonic() - msg["ts"]
                     continue
                 s = msg.get("s", 0)
                 if s <= self._got:  # 다시 이어지며 두 번 온 것
@@ -164,7 +170,7 @@ class Peer:
     def _ping(self) -> None:
         """와이파이 끊김은 TCP 가 알려 주지 않음 → 서로 ping. DROP 초 조용하면 끊고 다시 잇기, GONE 초 못 이으면 끝."""
         while not self.closed:
-            self.send({"t": "ping"})
+            self.send({"t": "ping", "ts": time.monotonic()})
             time.sleep(PING)
             now = time.monotonic()
             if self.up and now - self.last > DROP:
@@ -178,6 +184,8 @@ class Peer:
         with self._lock:
             if msg["t"] == "ping":
                 msg = {**msg, "ack": self._got}
+            elif msg["t"] == "pong":
+                pass  # 번호 없음: 끊긴 동안의 것은 다시 보낼 필요 없음
             else:
                 self._seq += 1
                 msg = {**msg, "s": self._seq}

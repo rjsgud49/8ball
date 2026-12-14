@@ -677,6 +677,49 @@ def install_guide() -> None:
     Game.__init__ = new_init
 
 
+def ping_text(peer) -> tuple[str, tuple]:
+    """친구와 대전 화면 구석에 보일 통신 상태: (글자, 색)."""
+    if peer.closed or not peer.up:
+        return "끊김", (1.0, 0.35, 0.3, 1)
+    if peer.rtt is None:
+        return "핑 -", (0.8, 0.8, 0.8, 1)  # 상대가 v1.0.6 이하이거나 아직 첫 측정 전
+    ms = round(peer.rtt * 1000)
+    color = (0.45, 1.0, 0.5, 1) if ms < 80 else (1.0, 0.85, 0.3, 1) if ms < 200 else (1.0, 0.35, 0.3, 1)
+    return f"핑 {ms}ms", color
+
+
+def install_ping() -> None:
+    """친구와 대전 중 오른쪽 위에 핑(왕복 시간) 표시. 0.5초마다 갱신."""
+    from direct.gui.OnscreenText import OnscreenText
+    from panda3d.core import TextNode
+
+    shown = {"text": None}
+
+    def task(t):
+        peer = SESSION["peer"]
+        if peer is None or Global.game is None or Global.mode_mgr.mode in (Mode.menu, None):
+            if shown["text"] is not None:
+                shown["text"].destroy()
+                shown["text"] = None
+            return t.again
+        text, color = ping_text(peer)
+        if shown["text"] is None:
+            shown["text"] = OnscreenText(text=text, fg=color, parent=Global.base.a2dTopRight, align=TextNode.ARight,
+                                         pos=(-0.05, -0.27), scale=0.045, shadow=(0, 0, 0, 0.8), mayChange=True)
+        else:
+            shown["text"].setText(text)
+            shown["text"].setFg(color)
+        return t.again
+
+    init = Game.__init__
+
+    def new_init(self, *a, **k):
+        init(self, *a, **k)
+        Global.task_mgr.doMethodLater(0.5, task, "net_ping")
+
+    Game.__init__ = new_init
+
+
 def install_players() -> None:
     """SESSION["make"]() 로 매 판 선수를 만듦. ai 가 있는 선수(PoolAI 또는 net.RemotePlayer) 차례면 자동으로 침."""
     pending = {"thread": None, "decision": None, "overlay": None, "cat": None, "ai_shot": False, "dead": False,
@@ -1288,6 +1331,7 @@ def main() -> None:
     ))
     install_players()
     install_guide()
+    install_ping()
     remove_keys()
     install_rules()
     install_group_hud(tr=pool3d_ko.tr if not args.english else (lambda s: s))
