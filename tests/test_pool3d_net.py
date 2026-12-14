@@ -177,7 +177,7 @@ def test_host_rules_reach_guest():
     """친구와 대전 = 방장의 룰: hello 로 참가자에게 감."""
     srv = net.listen((0,))
     port = srv.getsockname()[1]
-    rules = {"call_shot": False, "bih": "behind_line", "three_foul": True, "cloth": "fast", "cushion": "dead"}
+    rules = {"call_shot": False, "bih": "behind_line", "three_foul": True, "cloth": "fast", "cushion": "dead", "guide": False}
     res = {}
     t = threading.Thread(target=lambda: res.update(h=net.host("방장", srv=srv, rules=rules)))
     t.start()

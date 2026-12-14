@@ -90,3 +90,14 @@ def test_check_rules_rejects_bad_values():
     base = M.check_rules(None)
     assert M.check_rules({"cloth": "fast", "cushion": "rocket", "x": 1}) == base | {"cloth": "fast"}
     assert M.check_rules("garbage") == base
+
+
+def test_host_sends_guide_setting(monkeypatch):
+    """친구와 대전: 방장의 가이드라인 설정도 룰과 함께 감. 안 보낸 방장(v1.0.4 이하)이면 끔. 룰 검사에는 영향 없음."""
+    monkeypatch.setitem(M.options.O, "guide", False)
+    sent = M.host_rules()
+    assert sent["guide"] is False and not M.guide_of(sent)
+    monkeypatch.setitem(M.options.O, "guide", True)
+    assert M.guide_of(M.host_rules())
+    assert not M.guide_of(M.load_rules()) and not M.guide_of(None) and not M.guide_of({"guide": "yes"})
+    assert M.check_rules(M.host_rules()) == M.load_rules()

@@ -62,6 +62,16 @@ def rules_summary(rules: dict) -> str:
     return " · ".join(changed[:2]) + more or "기본 규칙"
 
 
+def host_rules() -> dict:
+    """방을 만들 때 참가자에게 보낼 것: 룰 + 조준 가이드라인 (친구와 대전은 둘 다 방장 설정)."""
+    return {**load_rules(), "guide": options.O["guide"]}
+
+
+def guide_of(rules) -> bool:
+    """방장이 보낸 가이드라인 설정. 없으면(가이드라인이 없던 v1.0.4 이하 방장) 끔."""
+    return isinstance(rules, dict) and rules.get("guide") is True
+
+
 def save_rules(rules: dict) -> None:
     RULES_PATH.parent.mkdir(parents=True, exist_ok=True)
     RULES_PATH.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
@@ -387,7 +397,7 @@ class _OptionsMenu(_Menu):
         self.section("조작")
         self.add_slider("조준 감도", options.O["aim"], *options.SENS, sens("aim"))
         self.add_slider("스트로크 감도", options.O["stroke"], *options.SENS, sens("stroke"))
-        self.add_button(_btn("조준 가이드라인", lambda: self._redraw(lambda v: options.O.update(guide=v),
+        self.add_button(_btn("유도선 (조준 가이드라인)", lambda: self._redraw(lambda v: options.O.update(guide=v),
                                                               not options.O["guide"])),
                         "켬" if options.O["guide"] else "끔")
         self.section("소리")
@@ -545,7 +555,7 @@ class NetMenu(_Menu):
             def wait():
                 try:
                     h["res"]["peer"] = net.host(name, stop=h["stop"], token=token, verify=verify, srv=srv,
-                                                    rules=load_rules())
+                                                    rules=host_rules())
                 except (OSError, ConnectionError) as e:
                     h["res"]["err"] = e
 
