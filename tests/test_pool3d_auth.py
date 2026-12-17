@@ -1,6 +1,5 @@
 """Firebase 인증: 실제 네트워크 대신 가짜 Firebase 로 흐름 확인."""
 import json
-import threading
 import urllib.error
 
 import pytest
@@ -53,11 +52,9 @@ def test_signup_verify_login_and_autologin(fb, tmp_path):
     auth = A.Auth("KEY", tmp_path / "acct.json")
     a = auth.sign_up("me@x.com", "secret1", "큐대장")
     assert (a.nickname, a.verified) == ("큐대장", False) and fb.sent == [("VERIFY_EMAIL", "me@x.com")]
-    assert auth.verify_peer(a.id_token) is None       # 인증 전엔 멀티 상대로 인정 안 함
     fb.users["me@x.com"]["emailVerified"] = True       # 메일 링크 클릭
     assert auth.refresh(a.refresh_token).verified
     assert A.Auth("KEY", tmp_path / "acct.json").load().nickname == "큐대장"  # 다음 실행: 자동 로그인
-    assert auth.verify_peer("tok:me@x.com").nickname == "큐대장"
     with pytest.raises(A.AuthError, match="틀렸습니다"):
         auth.sign_in("me@x.com", "wrong")
     auth.sign_out()
@@ -84,39 +81,3 @@ def test_api_key_from_file_or_env(tmp_path, monkeypatch):
     assert A.api_key(tmp_path) == "AIza123"
     monkeypatch.setenv("FIREBASE_API_KEY", "envkey")
     assert A.api_key(tmp_path) == "envkey"
-
-
-def test_handshake_rejects_unverified_peer():
-    from sim import pool3d_net as net
-    from tests.test_pool3d_net import _free_port
-
-    p1, p2 = _free_port(), _free_port()
-
-    ok = {"good": "인증된닉"}
-    verify = lambda t: ok.get(t)  # noqa: E731
-    res = {}
-    th = threading.Thread(target=lambda: res.update(h=net.host("방장", port=p1, timeout=10, token="good", verify=verify)))
-    th.start()
-    threading.Event().wait(0.5)
-    g = net.join("127.0.0.1", "가짜이름", port=p1, token="good", verify=verify)
-    th.join()
-    assert res["h"].peer_name == "인증된닉" and g.peer_name == "인증된닉"  # 보낸 이름이 아니라 계정 닉네임
-    res["h"].close(), g.close()
-
-    err = {}
-
-    def host_bad():
-        try:
-            net.host("방장", port=p2, timeout=10, token="good", verify=verify)
-        except ConnectionError as e:
-            err["e"] = e
-
-    th = threading.Thread(target=host_bad)
-    th.start()
-    threading.Event().wait(0.5)
-    try:
-        net.join("127.0.0.1", "손님", port=p2, token="forged", verify=verify)
-    except (ConnectionError, OSError):
-        pass
-    th.join()
-    assert "인증" in str(err["e"])

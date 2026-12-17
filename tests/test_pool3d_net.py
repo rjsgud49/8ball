@@ -190,6 +190,63 @@ def test_host_rules_reach_guest():
         res["h"].close()
 
 
+def test_host_survives_bad_clients_and_sends_no_token(monkeypatch):
+    """말 없는 접속·다른 버전·엉뚱한 데이터가 와도 방은 그대로, 다음 손님을 받음. hello 에는 닉네임만."""
+    import json
+    import socket
+
+    monkeypatch.setattr(net, "HELLO", 0.3)
+    srv = net.listen((0,))
+    port, res = srv.getsockname()[1], {}
+    t = threading.Thread(target=lambda: res.update(h=net.host("방장", srv=srv)))
+    t.start()
+    for line in (None, b'{"t": "hello", "v": 0}\n', b"GET / HTTP/1.1\r\n", b"[]\n"):
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as c, c.makefile("r", encoding="utf-8") as f:
+            assert set(json.loads(f.readline())) == {"t", "v", "name", "seed", "sid", "rules"}
+            if line:
+                c.sendall(line)
+            try:
+                assert f.readline() == ""  # 방장이 끊음
+            except ConnectionError:
+                pass
+    g = net.join("127.0.0.1", "긴\n이름" * 20, port=port)
+    t.join(5)
+    assert len(res["h"].peer_name) == 20 and "\n" not in res["h"].peer_name
+    g.close()
+    res["h"].close()
+
+
+def test_silent_client_does_not_block_cancel(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(net, "HELLO", 0.3)
+    srv, stop, err = net.listen((0,)), threading.Event(), []
+
+    def run():
+        try:
+            net.host("방장", srv=srv, stop=stop)
+        except ConnectionError as e:
+            err.append(str(e))
+
+    t = threading.Thread(target=run)
+    t.start()
+    with socket.create_connection(("127.0.0.1", srv.getsockname()[1]), timeout=5) as c:
+        c.recv(1)  # 방장이 인사를 기다리는 중
+        stop.set()
+        t.join(3)
+    assert err == ["취소됨"]
+
+
+def test_join_gives_up_on_silent_host():
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        with pytest.raises(OSError):
+            net.join("127.0.0.1", "손님", port=s.getsockname()[1], timeout=0.3)
+
+
 def test_ping_measures_round_trip(monkeypatch):
     """핑: ping 에 보낸 시각 → 상대가 pong 으로 돌려줌 → 왕복 시간. pong 은 메시지함에 안 쌓임 (예전 버전도 무시)."""
     import sim.pool3d as M

@@ -35,6 +35,14 @@ def test_copy_game_is_independent():
     assert game.shot_number == 0 and g2.players[0].ai is game.players[0].ai
 
 
+def test_broken_stats_file_starts_fresh(tmp_path):
+    path = tmp_path / "ai.json"
+    path.write_text('{"shots": {', encoding="utf-8")
+    ai = PoolAI(path=path)
+    ai.record("corner|0|0", True)
+    assert PoolAI(path=path).data["shots"] == {"corner|0|0": [1, 1]}
+
+
 def test_ai_vs_ai_legal_game_and_learning(tmp_path):
     import random
 
