@@ -62,7 +62,10 @@ class PoolAI:
         self.rng = np.random.default_rng(seed)
         self.data = {"shots": {}, "games": {"won": 0, "lost": 0}}
         if path is not None and path.exists():
-            self.data.update(json.loads(path.read_text(encoding="utf-8")))
+            try:
+                self.data.update(json.loads(path.read_text(encoding="utf-8")))
+            except ValueError:  # 저장 중에 꺼져 잘린 파일 → 새로 시작
+                print(f"AI 학습 기록을 읽지 못해 새로 시작: {path}", flush=True)
 
     # --- 학습 ---
     def rate(self, cat: str) -> float:
@@ -82,7 +85,12 @@ class PoolAI:
     def save(self) -> None:
         if self.path is not None:
             self.path.parent.mkdir(exist_ok=True)
-            self.path.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.data, indent=1), encoding="utf-8")
+            try:
+                tmp.replace(self.path)  # 쓰는 중에 꺼져도 원래 파일은 온전함
+            except PermissionError:  # 백신 등이 잠깐 잡고 있음 → 다음 샷에 다시 저장
+                pass
 
     # --- 판단 ---
     def _try(self, system, game, ball: str, pocket: str | None, V0: float, phi: float, b: float):

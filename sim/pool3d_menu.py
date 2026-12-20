@@ -147,19 +147,10 @@ def account_button() -> str:
     return my_name() + ("" if S.acct.verified else " · 이메일 인증 필요")
 
 
-def net_auth():
-    """(token, verify) — 계정 기능이 켜져 있으면 인증된 계정만 멀티 가능. 안 되면 PermissionError."""
-    if S.auth is None:
-        return None, None
-    if S.acct is None or not S.acct.verified:
+def check_login() -> None:
+    """계정 기능이 켜져 있으면 인증된 계정만 멀티 가능. 상대에겐 닉네임만 보냄 (토큰을 주면 상대가 내 계정을 쓸 수 있음)."""
+    if S.auth is not None and (S.acct is None or not S.acct.verified):
         raise PermissionError("방 만들기/참가는 이메일 인증된 계정으로 로그인해야 합니다. (계정 메뉴)")
-    S.acct = S.auth.refresh(S.acct.refresh_token)  # 토큰은 1시간짜리 → 접속 직전에 새로
-
-    def verify(token):
-        p = S.auth.verify_peer(token) if token else None
-        return p.nickname if p else None
-
-    return S.acct.id_token, verify
 
 
 def _input(name: str, initial: str = "", hide: bool = False, on_enter=None) -> MenuInput:
@@ -546,16 +537,15 @@ class NetMenu(_Menu):
     def host(self) -> None:
         def ready(r, err):
             if err is not None:
-                return _say(str(err) if isinstance(err, (PermissionError, AuthError)) else f"방 만들기 실패: {err}",
+                return _say(str(err) if isinstance(err, PermissionError) else f"방 만들기 실패: {err}",
                             self.name)
-            (token, verify), srv = r
+            _, srv = r
             S.host = {"stop": threading.Event(), "res": {}, "addr": net.address(srv)}
             h, name = S.host, my_name()
 
             def wait():
                 try:
-                    h["res"]["peer"] = net.host(name, stop=h["stop"], token=token, verify=verify, srv=srv,
-                                                    rules=host_rules())
+                    h["res"]["peer"] = net.host(name, stop=h["stop"], srv=srv, rules=host_rules())
                 except (OSError, ConnectionError) as e:
                     h["res"]["err"] = e
 
@@ -563,7 +553,7 @@ class NetMenu(_Menu):
             h["thread"].start()
             MenuRegistry.show_menu("pool3d_host")
 
-        _bg(self.name, lambda: (net_auth(), net.listen()), ready)
+        _bg(self.name, lambda: (check_login(), net.listen()), ready)
 
     def join(self) -> None:
         ip = self.value("ip")
@@ -571,15 +561,15 @@ class NetMenu(_Menu):
             return _say("상대 IP 를 입력하세요.", self.name)
 
         def done(peer, err):
-            if isinstance(err, (PermissionError, AuthError)):
+            if isinstance(err, PermissionError):
                 return _say(str(err), self.name)
             if err is not None:
                 return _say(f"{ip} 에 접속 못 함: {err}", self.name)
             S.start.net(peer, host=False)
 
         def go():
-            token, verify = net_auth()
-            return net.join(ip, my_name(), token=token, verify=verify)
+            check_login()
+            return net.join(ip, my_name())
 
         _bg(self.name, go, done)
 

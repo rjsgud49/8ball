@@ -6,18 +6,6 @@ from sim import pool3d_menu as M  # noqa: E402
 from sim.pool3d_auth import Account  # noqa: E402
 
 
-class FakeAuth:
-    def __init__(self):
-        self.refreshed = 0
-
-    def refresh(self, rt):
-        self.refreshed += 1
-        return Account("a@b.c", "nick", True, "new-token", rt)
-
-    def verify_peer(self, token):
-        return Account("p@b.c", "peer", True, token, "") if token == "good" else None
-
-
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch, tmp_path):
     monkeypatch.setattr(M, "GUEST", tmp_path / "guest.txt")
@@ -25,21 +13,19 @@ def fresh(monkeypatch, tmp_path):
 
 
 def test_no_key_means_no_account_check():
-    assert M.net_auth() == (None, None)
+    M.check_login()
 
 
 @pytest.mark.parametrize("acct", [None, Account("a@b.c", "n", False, "t", "r")])
 def test_net_needs_verified_account(acct):
-    M.S.auth, M.S.acct = FakeAuth(), acct
+    M.S.auth, M.S.acct = object(), acct
     with pytest.raises(PermissionError):
-        M.net_auth()
+        M.check_login()
 
 
-def test_net_refreshes_token_and_verifies_peer():
-    M.S.auth, M.S.acct = FakeAuth(), Account("a@b.c", "n", True, "old", "r")
-    token, verify = M.net_auth()
-    assert token == "new-token" and M.S.auth.refreshed == 1
-    assert verify("good") == "peer" and verify("forged") is None and verify(None) is None
+def test_verified_account_may_play():
+    M.S.auth, M.S.acct = object(), Account("a@b.c", "n", True, "t", "r")
+    M.check_login()
 
 
 def test_guest_name_default_and_saved():
@@ -79,7 +65,7 @@ def test_main_menu_lines():
     assert M.rules_summary(rules) == "기본 규칙"
     assert M.rules_summary({k: v[1][-1][0] for k, v in M.RULE_CHOICES.items()}).endswith("외 3개")
     assert M.rules_summary(rules | {"call_shot": False, "cloth": "fast"}) == "콜샷 끔 · 당구대 천 빠름"
-    M.S.auth, M.S.acct = FakeAuth(), Account("a@b.c", "닉", True, "t", "r")
+    M.S.auth, M.S.acct = object(), Account("a@b.c", "닉", True, "t", "r")
     assert M.account_button() == "닉"  # 이메일은 메인 화면에 안 보임
     M.S.acct = None
     assert "로그인" in M.account_button()

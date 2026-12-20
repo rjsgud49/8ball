@@ -116,14 +116,6 @@ class Auth:
         except (OSError, ValueError, KeyError, AuthError):
             return None
 
-    def verify_peer(self, id_token: str) -> Account | None:
-        """상대가 보낸 토큰을 Firebase 에 조회 → 인증된 계정이면 Account (토큰 위조/만료면 None)."""
-        try:
-            a = self._account(id_token, "")
-        except (AuthError, KeyError, IndexError):
-            return None
-        return a if a.verified else None
-
     def sign_out(self) -> None:
         self.state.unlink(missing_ok=True)
 

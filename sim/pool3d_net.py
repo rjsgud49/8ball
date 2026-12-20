@@ -18,7 +18,8 @@ from collections import defaultdict
 
 PORT = 50555
 PORTS = (PORT, 41555, 32555, 23555, 0)  # Windows 가 포트 대역을 예약해 막는 경우가 있음 → 차례로, 마지막은 OS 가 고른 빈 포트
-VERSION = 3  # 2: ping (상대가 말없이 사라져도 알아챔), 3: 샷 결과를 친 쪽이 보냄 + 끊겨도 다시 이음
+VERSION = 4  # 2: ping (상대가 말없이 사라져도 알아챔), 3: 샷 결과를 친 쪽이 보냄 + 끊겨도 다시 이음, 4: 로그인 토큰 안 보냄
+HELLO = 5.0  # 초: 접속한 쪽의 첫 메시지를 기다리는 시간
 PING, LAG, DROP, GONE = 1.0, 4.0, 8.0, 60.0  # 초: ping 간격 / 이만큼 조용하면 통신 불량 (치기 막음) / 끊고 다시 잇기 / 포기
 
 
@@ -264,20 +265,14 @@ def _hello(sock: socket.socket, msg: dict):
     if not line:
         raise ConnectionError("상대가 연결을 끊음")
     got = json.loads(line)
-    if got.get("t") != "hello" or got.get("v") != VERSION:
+    if not isinstance(got, dict) or got.get("t") != "hello" or got.get("v") != VERSION:
         raise ConnectionError("게임 버전이 다름")
     return got, f
 
 
-def _check(sock, got: dict, verify) -> str:
-    """verify(token) → 인증된 계정 닉네임 또는 None. 인증 안 된 상대는 연결 끊음. verify 없으면 보낸 이름 그대로."""
-    if verify is None:
-        return got.get("name", "상대")
-    nick = verify(got.get("token"))
-    if nick is None:
-        sock.close()
-        raise ConnectionError("상대가 이메일 인증된 계정이 아님")
-    return nick
+def _peer_name(got: dict) -> str:
+    """상대가 보낸 닉네임 (확인 안 된 값) → 화면이 깨지지 않게 한 줄, 20자까지."""
+    return " ".join(str(got.get("name", "")).split())[:20] or "상대"
 
 
 def listen(ports=PORTS) -> socket.socket:
@@ -302,8 +297,8 @@ def address(srv: socket.socket) -> str:
 
 
 def host(name: str, port: int | None = None, timeout: float | None = None, stop: threading.Event | None = None,
-         token: str | None = None, verify=None, srv: socket.socket | None = None, rules: dict | None = None) -> Peer:
-    """방 만들기: 한 명이 접속할 때까지 대기 (stop 이 켜지면 중단). token/verify = Firebase 로그인 (sim/pool3d_auth).
+         srv: socket.socket | None = None, rules: dict | None = None) -> Peer:
+    """방 만들기: 한 명이 접속할 때까지 대기 (stop 이 켜지면 중단). 말이 없거나 버전이 다른 접속은 끊고 계속 기다림.
     srv = listen() 으로 미리 연 소켓 (주소를 먼저 보여 주려고). 없으면 port(없으면 PORTS) 로 엶."""
     if srv is None:
         srv = listen((port,) if port is not None else PORTS)
@@ -315,15 +310,24 @@ def host(name: str, port: int | None = None, timeout: float | None = None, stop:
                 raise ConnectionError("취소됨")
             try:
                 sock, _ = srv.accept()
-                break
             except socket.timeout:
                 waited += 0.5
                 if timeout is not None and waited >= timeout:
                     raise
-        seed, sid = random.randrange(1 << 30), f"{random.getrandbits(64):016x}"
-        got, f = _hello(sock, {"t": "hello", "v": VERSION, "name": name, "seed": seed, "sid": sid, "token": token,
-                               "rules": rules})
-        peer = Peer(sock, f, name, _check(sock, got, verify), seed, sid, srv=srv)  # srv 는 다시 접속용으로 계속 엶
+                continue
+            seed, sid = random.randrange(1 << 30), f"{random.getrandbits(64):016x}"
+            try:
+                sock.settimeout(HELLO)
+                got, f = _hello(sock, {"t": "hello", "v": VERSION, "name": name, "seed": seed, "sid": sid,
+                                       "rules": rules})
+            except (OSError, ValueError):
+                _shut(sock)
+                continue
+            if stop is not None and stop.is_set():  # 인사하는 사이에 취소함
+                _shut(sock)
+                raise ConnectionError("취소됨")
+            peer = Peer(sock, f, name, _peer_name(got), seed, sid, srv=srv)  # srv 는 다시 접속용으로 계속 엶
+            break
     except BaseException:
         srv.close()
         raise
@@ -331,15 +335,18 @@ def host(name: str, port: int | None = None, timeout: float | None = None, stop:
     return peer
 
 
-def join(ip: str, name: str, port: int = PORT, timeout: float = 10.0, token: str | None = None, verify=None) -> Peer:
+def join(ip: str, name: str, port: int = PORT, timeout: float = 10.0) -> Peer:
     """ip 는 "192.168.0.5" 또는 방장 화면에 나온 그대로 "192.168.0.5:41555"."""
     if ip.count(":") == 1:
         ip, p = ip.split(":")
         port = int(p)
     sock = socket.create_connection((ip.strip(), port), timeout=timeout)
-    sock.settimeout(None)
-    got, f = _hello(sock, {"t": "hello", "v": VERSION, "name": name, "token": token})
-    peer = Peer(sock, f, name, _check(sock, got, verify), int(got["seed"]), got["sid"], addr=(ip.strip(), port))
+    try:
+        got, f = _hello(sock, {"t": "hello", "v": VERSION, "name": name})  # timeout 은 인사까지 적용
+    except BaseException:
+        _shut(sock)
+        raise
+    peer = Peer(sock, f, name, _peer_name(got), int(got["seed"]), got["sid"], addr=(ip.strip(), port))
     peer.rules = got.get("rules")  # 방장의 룰 (검사는 적용할 때 sim/pool3d_menu.check_rules)
     return peer
 
