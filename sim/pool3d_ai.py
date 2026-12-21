@@ -1,5 +1,5 @@
 """pooltool 8볼 AI 상대. 후보 샷(공 × 포켓 × 파워 × 당점)을 pooltool 물리 + 8볼 규칙 그대로 미리 쳐 보고 고름.
-학습: 실제로 친 샷 결과를 (포켓 종류 | 커트 15° 구간 | 거리 0.5m 구간) 별 성공률로 out/pool3d_ai.json 에 쌓아
+학습: 실제로 친 샷 결과를 (포켓 종류 | 커트 15° 구간 | 거리 0.5m 구간) 별 성공률로 out/pool3d_ai_<조준 오차>.json (난이도별, sim/pool3d.ai_stats) 에 쌓아
 다음 선택에 곱함 → 판을 거듭할수록 자기 실수(조준 오차)에 강한 샷을 고르게 됨. 승패도 기록.
 오버레이(config.yaml) 와는 완전히 별개.
 """
@@ -27,7 +27,6 @@ from pooltool.ruleset.utils import head_string
 
 from sim.pool3d_cue import min_elevation
 
-STATS = Path(__file__).resolve().parent.parent / "out" / "pool3d_ai.json"
 SPEEDS = (1.5, 2.5, 4.0)   # 큐 속도 (m/s)
 SPINS = (0.0, -0.3, 0.3)   # 당점 높이 b (끌어/밀어)
 
@@ -57,7 +56,7 @@ def category(pocket_id: str, cut: float, dist: float) -> str:
 
 
 class PoolAI:
-    def __init__(self, noise_deg: float = 0.5, path: Path | None = STATS, seed: int | None = None) -> None:
+    def __init__(self, noise_deg: float = 0.5, path: Path | None = None, seed: int | None = None) -> None:
         self.noise, self.path = noise_deg, path
         self.rng = np.random.default_rng(seed)
         self.data = {"shots": {}, "games": {"won": 0, "lost": 0}}

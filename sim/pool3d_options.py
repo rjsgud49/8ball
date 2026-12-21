@@ -1,4 +1,4 @@
-"""감도 · 조준 가이드라인 · 소리 · 디스플레이 설정. 바꾸면 바로 적용. 감도/가이드라인/화면 모드는 options.json, 음량/프레임은 pooltool 설정에 저장."""
+"""감도 · 소리 · 디스플레이 설정. 바꾸면 바로 적용. 감도/화면 모드는 options.json, 음량/프레임은 pooltool 설정에 저장."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,7 @@ SENS = (0.2, 3.0)  # 감도 배수 범위
 DISPLAYS = {"full": "전체화면", "1600x1000": "창 1600x1000", "1280x800": "창 1280x800"}
 FPS = (60, 120, 144, 240, 30)
 
-O = {"aim": 1.0, "stroke": 1.0, "display": "full", "guide": True}  # guide = 조준 가이드라인
+O = {"aim": 1.0, "stroke": 1.0, "display": "full"}
 
 
 def load() -> None:
@@ -21,8 +21,6 @@ def load() -> None:
         saved = json.loads(PATH.read_text(encoding="utf-8"))
         for k in ("aim", "stroke"):
             O[k] = min(max(float(saved.get(k, 1.0)), SENS[0]), SENS[1])
-        if isinstance(saved.get("guide"), bool):
-            O["guide"] = saved["guide"]
         if saved.get("display") in DISPLAYS:
             O["display"] = saved["display"]
     except (OSError, ValueError, TypeError, AttributeError):  # 없거나 깨진 파일 = 기본값

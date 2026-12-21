@@ -1,4 +1,5 @@
 """처음 켠 PC (pooltool 기본 = 9볼) 에서 8볼로 바꾸는 설정 저장이 죽지 않는지."""
+import numpy as np
 import pytest
 
 pytest.importorskip("pooltool")
@@ -40,7 +41,7 @@ def test_rules_on_once(monkeypatch, tmp_path):
 
 
 def test_unused_keys_removed(monkeypatch):
-    """게임에 필요 없는 키(스페이스, 다시 보기, 샷 취소, 다른 공 치기, 재생 조작)는 등록 안 함. 다른 키는 그대로."""
+    """게임에 필요 없는 키(스페이스, 다시 보기, 샷 취소, 다른 공 치기, 재생 조작, 시점 옮기기)는 등록 안 함. 다른 키는 그대로."""
     from pooltool.ani import tasks
     from pooltool.ani.action import Action
 
@@ -50,7 +51,7 @@ def test_unused_keys_removed(monkeypatch):
     tasks.register_event("space", print)
     for seq, act in [("space", Action.exec_shot), ("space-up", Action.exec_shot), ("r", Action.restart_ani),
                      ("p-up", Action.prev_shot), ("n-up", Action.next_shot), ("z", Action.undo_shot),
-                     ("q", Action.pick_ball), ("arrow_left", Action.rewind), ("s", Action.stroke), ("a", Action.aim)]:
+                     ("q", Action.pick_ball), ("v", Action.view), ("v-up", Action.move), ("arrow_left", Action.rewind), ("s", Action.stroke), ("a", Action.aim)]:
         tasks.register_event(seq, print, [act, True])
 
     def change_speed(x):
@@ -84,3 +85,13 @@ def test_aim_guide_geometry():
 
     g = M.aim_guide(system, 0.0)  # 옆 쿠션
     assert g["ball"] is None and np.allclose(g["path"][1], (t.w - R, 0.5))
+
+
+def test_top_view_fits_whole_table():
+    from types import SimpleNamespace
+
+    table = SimpleNamespace(w=1.0, l=2.0)
+    for fov in [(46.4, 30.0), (30.0, 46.4)]:  # 가로 창, 세로 창
+        h = M.top_view_height(table, fov)
+        assert h * np.tan(np.radians(fov[0]) / 2) > table.l / 2
+        assert h * np.tan(np.radians(fov[1]) / 2) > table.w / 2

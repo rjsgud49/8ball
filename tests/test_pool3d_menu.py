@@ -63,7 +63,7 @@ def test_options_saved_and_bad_values_ignored(tmp_path, monkeypatch):
 def test_main_menu_lines():
     rules = {k: v[1][0][0] for k, v in M.RULE_CHOICES.items()}
     assert M.rules_summary(rules) == "기본 규칙"
-    assert M.rules_summary({k: v[1][-1][0] for k, v in M.RULE_CHOICES.items()}).endswith("외 3개")
+    assert M.rules_summary({k: v[1][-1][0] for k, v in M.RULE_CHOICES.items()}).endswith("외 4개")
     assert M.rules_summary(rules | {"call_shot": False, "cloth": "fast"}) == "콜샷 끔 · 당구대 천 빠름"
     M.S.auth, M.S.acct = object(), Account("a@b.c", "닉", True, "t", "r")
     assert M.account_button() == "닉"  # 이메일은 메인 화면에 안 보임
@@ -78,12 +78,10 @@ def test_check_rules_rejects_bad_values():
     assert M.check_rules("garbage") == base
 
 
-def test_host_sends_guide_setting(monkeypatch):
-    """친구와 대전: 방장의 가이드라인 설정도 룰과 함께 감. 안 보낸 방장(v1.0.4 이하)이면 끔. 룰 검사에는 영향 없음."""
-    monkeypatch.setitem(M.options.O, "guide", False)
-    sent = M.host_rules()
-    assert sent["guide"] is False and not M.guide_of(sent)
-    monkeypatch.setitem(M.options.O, "guide", True)
-    assert M.guide_of(M.host_rules())
-    assert not M.guide_of(M.load_rules()) and not M.guide_of(None) and not M.guide_of({"guide": "yes"})
-    assert M.check_rules(M.host_rules()) == M.load_rules()
+def test_guide_is_a_rule(monkeypatch, tmp_path):
+    """유도선은 룰 설정에 저장, 방장 룰로 함께 감. 안 보낸 방장(v1.0.4 이하)이면 끔."""
+    monkeypatch.setattr(M, "RULES_PATH", tmp_path / "rules.json")
+    assert M.load_rules()["guide"] is True and M.guide_of(M.load_rules())
+    M.save_rules({"guide": False})
+    assert M.load_rules()["guide"] is False and "유도선 끔" in M.rules_summary(M.load_rules())
+    assert not M.guide_of(None) and not M.guide_of({}) and not M.guide_of({"guide": "yes"})
