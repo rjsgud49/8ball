@@ -59,7 +59,7 @@ python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미�
   없으면 방장 PC 로 직접 TCP 50555 (같은 공유기 / 포트포워딩). 한글은 `sim/pool3d_ko.py`.
   **중계 서버** (`sim/pool3d_relay.py`, 표준 라이브러리만): 인터넷에서 닿는 서버(작은 VPS 하나면 충분, 한 판 1MB 안팎)에서
   `python sim/pool3d_relay.py` (TCP 50556 열기) → 게임 폴더(exe 옆 또는 프로젝트 폴더)의 `relay.txt` 에 `서버주소` 또는 `서버주소:포트`
-  (환경변수 `POOL3D_RELAY` 도 됨). 방을 만들면 "닉네임의 방" 으로 목록에 보이고 (같은 서버를 쓰는 누구에게나) 상대는 눌러서 참가. 서버에 못 닿으면 IP 직접 접속.
+  (환경변수 `POOL3D_RELAY` 도 됨). 방을 만들 때 그 방의 룰을 정하고 (메인 메뉴의 룰과 별개), "닉네임의 방" 으로 목록에 보이고 (같은 서버를 쓰는 누구에게나) 상대는 눌러서 참가. 서버에 못 닿으면 IP 직접 접속.
   게임과 서버는 같은 버전으로 (예전 서버는 방 목록을 모름).
   리눅스에서 계속 켜 두기: systemd 서비스로 `ExecStart=/usr/bin/python3 /opt/pool3d/pool3d_relay.py`, `Restart=always`.
   Python 없는 윈도우 PC용 exe: `pyinstaller --onefile --name pool3d-relay --distpath dist3d/relay --workpath build3d/relay --specpath build3d/relay sim/pool3d_relay.py`

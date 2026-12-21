@@ -28,8 +28,9 @@ from sim.pool3d_auth import STATE, Auth, AuthError, api_key
 
 LEVELS = {"쉬움": 1.5, "보통": 0.5, "어려움": 0.2}
 
-# 룰 설정 (AI 대전·같은 PC 2인에 적용. 친구와 대전은 방장의 룰 → 참가자에게 보내 양쪽이 같게)
+# 룰 설정 (RULES_PATH = AI 대전·같은 PC 2인. 친구와 대전은 방장이 방 만들 때 정한 룰 = ROOM_PATH → 참가자에게 보내 양쪽이 같게)
 RULES_PATH = STATE.parent / "rules.json"
+ROOM_PATH = STATE.parent / "room_rules.json"
 RULE_CHOICES = {  # 키: (이름, [(값, 보이는 글자)...]) — 첫 값이 기본
     "call_shot": ("콜샷", [(True, "켬"), (False, "끔")]),
     "bih": ("반칙 시 공 프리", [("anywhere", "아무 데나"), ("behind_line", "헤드라인 뒤")]),
@@ -48,9 +49,9 @@ def check_rules(saved) -> dict:
     return rules
 
 
-def load_rules() -> dict:
+def load_rules(path: Path | None = None) -> dict:
     try:
-        return check_rules(json.loads(RULES_PATH.read_text(encoding="utf-8")))
+        return check_rules(json.loads((path or RULES_PATH).read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return check_rules(None)
 
@@ -68,9 +69,10 @@ def guide_of(rules) -> bool:
     return isinstance(rules, dict) and rules.get("guide") is True
 
 
-def save_rules(rules: dict) -> None:
-    RULES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    RULES_PATH.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
+def save_rules(rules: dict, path: Path | None = None) -> None:
+    path = path or RULES_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rules, ensure_ascii=False), encoding="utf-8")
 
 
 GUEST = STATE.parent / "guest_name.txt"
@@ -470,10 +472,17 @@ class RulesMenu(_Menu):
     name = "pool3d_rules"
     title_text = "룰 설정"
 
+    @staticmethod
+    def path() -> Path:
+        return RULES_PATH
+
     def populate(self) -> None:
         self.head()
-        self.add_text(MenuText.create(text="다음 판부터 적용 · 친구와 대전은 방장 룰"))
-        rules = load_rules()
+        self.add_text(MenuText.create(text="다음 판부터 적용 · 친구와 대전은 방 만들 때 정함"))
+        self.add_rules()
+
+    def add_rules(self) -> None:
+        rules = load_rules(self.path())
         for key, (label, choices) in RULE_CHOICES.items():
             values = [v for v, _ in choices]
             i = values.index(rules[key])
@@ -481,13 +490,13 @@ class RulesMenu(_Menu):
         self.add_button(_btn("기본값으로", self._reset))
 
     def _set(self, key, value) -> None:
-        rules = load_rules()
+        rules = load_rules(self.path())
         rules[key] = value
-        save_rules(rules)
+        save_rules(rules, self.path())
         MenuRegistry.show_menu(self.name)
 
     def _reset(self) -> None:
-        save_rules({})
+        save_rules({}, self.path())
         MenuRegistry.show_menu(self.name)
 
 
@@ -513,7 +522,7 @@ class NetMenu(_Menu):
             self.add_text(MenuText.create(text="이메일 인증된 계정으로 로그인하세요."))
             self.add_button(_btn("계정 메뉴로", MenuNavigator.go_to_menu("pool3d_account")))
             return
-        self.add_button(_btn("방 만들기", self.host, primary=True))
+        self.add_button(_btn("방 만들기", MenuNavigator.go_to_menu("pool3d_room"), primary=True))
         if net.RELAY[0] is not None:
             self.section("방 목록")
             if isinstance(S.rooms, list):
@@ -564,27 +573,6 @@ class NetMenu(_Menu):
         tasks.remove("pool3d_rooms")
         super().hide()
 
-    def host(self) -> None:
-        def ready(r, err):
-            if err is not None:
-                return _say(str(err) if isinstance(err, PermissionError) else f"방 만들기 실패: {err}",
-                            self.name)
-            _, srv = r
-            S.host = {"stop": threading.Event(), "res": {}, "addr": net.address(srv), "relay": isinstance(srv, net.RelayRoom)}
-            h, name = S.host, my_name()
-
-            def wait():
-                try:
-                    h["res"]["peer"] = net.host(name, stop=h["stop"], srv=srv, rules=load_rules())
-                except (OSError, ConnectionError) as e:
-                    h["res"]["err"] = e
-
-            h["thread"] = threading.Thread(target=wait, daemon=True)
-            h["thread"].start()
-            MenuRegistry.show_menu("pool3d_host")
-
-        _bg(self.name, lambda: (check_login(), net.listen(name=my_name())), ready)
-
     def join(self, ip: str) -> None:
         """ip = 상대 IP, 또는 목록에서 고른 방의 코드."""
         if not ip:
@@ -602,6 +590,43 @@ class NetMenu(_Menu):
             return net.join(ip, my_name())
 
         _bg(self.name, go, done)
+
+
+class RoomMenu(RulesMenu):
+    """방 만들기: 이 방의 룰을 정하고 만듦. 메인 메뉴의 룰과 따로 저장 (다음 방은 지난 방의 룰로 시작)."""
+    name = "pool3d_room"
+    title_text = "방 만들기"
+
+    @staticmethod
+    def path() -> Path:
+        return ROOM_PATH
+
+    def populate(self) -> None:
+        self.head(back="pool3d_net")
+        self.add_button(_btn("방 만들기", self.host, primary=True))
+        self.section("이 방의 룰")
+        self.add_rules()
+
+    def host(self) -> None:
+        def ready(r, err):
+            if err is not None:
+                return _say(str(err) if isinstance(err, PermissionError) else f"방 만들기 실패: {err}",
+                            self.name)
+            _, srv = r
+            S.host = {"stop": threading.Event(), "res": {}, "addr": net.address(srv), "relay": isinstance(srv, net.RelayRoom)}
+            h, name = S.host, my_name()
+
+            def wait():
+                try:
+                    h["res"]["peer"] = net.host(name, stop=h["stop"], srv=srv, rules=load_rules(self.path()))
+                except (OSError, ConnectionError) as e:
+                    h["res"]["err"] = e
+
+            h["thread"] = threading.Thread(target=wait, daemon=True)
+            h["thread"].start()
+            MenuRegistry.show_menu("pool3d_host")
+
+        _bg(self.name, lambda: (check_login(), net.listen(name=my_name())), ready)
 
 
 class HostWaitMenu(_Menu):
@@ -745,7 +770,8 @@ def install(root: Path, start) -> None:
     S.auth = Auth(key) if key else None
     S.acct = S.auth.load() if S.auth else None
     S.start = start
-    for m in (MainMenu, SettingsMenu, PauseMenu, RulesMenu, AIMenu, NetMenu, HostWaitMenu, AccountMenu, _gfx_menu()):
+    for m in (MainMenu, SettingsMenu, PauseMenu, RulesMenu, AIMenu, NetMenu, RoomMenu,
+              HostWaitMenu, AccountMenu, _gfx_menu()):
         MenuRegistry.register(m)
     _esc_goes_back()
     _hover_sound()
@@ -785,6 +811,7 @@ def _esc_goes_back() -> None:
                 isinstance(e, MenuInput) and e.has_focus for e in cur.elements.elements):
             self.keymap[Action.exit] = False
             MenuRegistry.show_menu({"main_menu": "pool3d_settings", "pool3d_host": "pool3d_net",
+                                    "pool3d_room": "pool3d_net",
                                     "settings": "pool3d_settings"}.get(cur.name, "main_menu"))
             return t.cont
         return menu_task(self, t)
