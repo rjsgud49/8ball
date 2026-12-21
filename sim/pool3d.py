@@ -1,12 +1,13 @@
 """오픈소스 pooltool(Apache 2.0) 3D 8볼 + AI 상대(sim/pool3d_ai.py) + 1:1 네트워크 대전(sim/pool3d_net.py) + 한글(sim/pool3d_ko.py).
   .venv\\Scripts\\python sim/pool3d.py                  # 게임 안 메뉴: AI 대전 · 친구와 대전 · 같은 PC 2인 · 계정 (전체화면, --windowed = 창)
   .venv\\Scripts\\python sim/pool3d.py --ai             # AI 대전으로 준비(n)   (--noise 1.0 = AI 조준 오차°, 클수록 약함)
-  .venv\\Scripts\\python sim/pool3d.py --host           # 방 만들기 (상대가 내 IP 로 참가)
-  .venv\\Scripts\\python sim/pool3d.py --join 1.2.3.4   # 참가
+  .venv\\Scripts\\python sim/pool3d.py --host           # 방 만들기 (상대가 방 코드 또는 내 IP 로 참가)
+  .venv\\Scripts\\python sim/pool3d.py --join K7Q2MX    # 참가 (방 코드, 또는 1.2.3.4)
   .venv\\Scripts\\python sim/pool3d.py --watch          # AI vs AI 구경 (보는 동안에도 학습)
   .venv\\Scripts\\python sim/pool3d.py --no-ai          # 같은 PC 2인
-AI 는 친 샷마다 out/pool3d_ai.json 에 결과를 쌓아 다음 판단에 씀 (플레이할수록 학습). 게임 끝 화면에서 R = 다시 하기.
-설치: python -m venv .venv; .venv\\Scripts\\pip install pooltool-billiards --extra-index-url https://archive.panda3d.org/
+AI 는 친 샷마다 out/pool3d_ai_<조준 오차>.json (난이도별) 에 결과를 쌓아 다음 판단에 씀 (플레이할수록 학습). 게임 끝 화면에서 R = 다시 하기.
+설치: python -m venv .venv; .venv\\Scripts\\pip install -r requirements-3d.txt
+중계 서버(인터넷 너머 친구와 대전): relay.txt 에 서버 주소 (sim/pool3d_relay.py, sim/pool3d_net.relay_address)
 """
 import argparse
 import functools
@@ -54,8 +55,10 @@ from pooltool.ruleset.datatypes import Player, Ruleset  # noqa: E402
 from pooltool.system.datatypes import System  # noqa: E402
 
 from sim import pool3d_cue as cue_angle  # noqa: E402
+from sim import pool3d_look as look  # noqa: E402
 from sim import pool3d_net as net  # noqa: E402
 from sim import pool3d_options as options  # noqa: E402
+from sim import pool3d_shadow as shadow  # noqa: E402
 from sim import pool3d_tray as tray  # noqa: E402
 from sim.pool3d_ai import PoolAI, on_table  # noqa: E402
 
@@ -610,10 +613,8 @@ def aim_guide(system, phi: float) -> dict | None:
 
 
 def install_guide() -> None:
-    """내 차례에 조준·큐 당기는 동안 aim_guide 를 테이블 위에 그림 (설정 → 조준 가이드라인)."""
+    """내 차례에 조준·큐 당기는 동안 aim_guide 를 테이블 위에 그림 (룰 설정 → 유도선)."""
     from panda3d.core import LineSegs, NodePath
-
-    from sim.pool3d_menu import guide_of
 
     holder = {"node": None, "key": None}
 
@@ -624,9 +625,8 @@ def install_guide() -> None:
 
     def task(t):
         game, mode = Global.game, Global.mode_mgr.mode if Global.mode_mgr else None
-        peer = SESSION["peer"]
-        on = guide_of(peer.rules) if peer is not None else options.O["guide"]  # 친구와 대전 = 방장 설정
-        if (not on or game is None or mode not in (Mode.aim, Mode.stroke)
+        on = getattr(game, "_rules", {}).get("guide")  # 판을 시작할 때 정해진 룰 (친구와 대전 = 방장 룰)
+        if (not on or mode not in (Mode.aim, Mode.stroke)
                 or game.active_player.is_ai):
             clear()
             return t.cont
@@ -673,6 +673,42 @@ def install_guide() -> None:
     def new_init(self, *a, **k):  # 창이 생긴 뒤에 매 프레임 작업 등록
         init(self, *a, **k)
         Global.task_mgr.add(task, "aim_guide")
+
+    Game.__init__ = new_init
+
+
+def top_view_height(table, fov) -> float:
+    """탑뷰 카메라 높이 (긴 변이 화면 가로). fov = (가로, 세로) 도. 여백은 테두리 + HUD 자리 (오른쪽 아래 당점 표시가 포켓을 안 가리게)."""
+    long, short = table.l / 2 + 0.45, table.w / 2 + 0.3
+    return max(long / np.tan(np.radians(fov[0]) / 2), short / np.tan(np.radians(fov[1]) / 2))
+
+
+def install_top_view() -> None:
+    """v 누르고 있는 동안만 위에서 내려다봄. 렌즈(base.cam)만 잠깐 떼어 옮김 → 조준에 쓰는 pooltool 카메라(cam)는 그대로."""
+    from panda3d.core import KeyboardButton
+
+    key = KeyboardButton.asciiKey("v")
+
+    def task(t):
+        base = Global.base
+        on = (Global.game is not None and Global.mode_mgr.mode not in (Mode.menu, Mode.purgatory, None)
+              and base.mouseWatcherNode.isButtonDown(key))
+        if on:
+            from pooltool.ani.scene import visual
+
+            table = visual.multisystem.active.table
+            base.cam.reparentTo(base.render)
+            base.cam.setPosHpr(table.w / 2, table.l / 2, top_view_height(table, base.camLens.getFov()), 90, -90, 0)
+        elif base.cam.getParent() != base.camera:
+            base.cam.reparentTo(base.camera)
+            base.cam.clearTransform()
+        return t.cont
+
+    init = Game.__init__
+
+    def new_init(self, *a, **k):
+        init(self, *a, **k)
+        Global.task_mgr.add(task, "top_view")
 
     Game.__init__ = new_init
 
@@ -757,10 +793,11 @@ def install_players() -> None:
 
         # 친구와 대전 = 방장의 룰 (양쪽이 같은 값으로 물리·판정)
         rules = check_rules(peer.rules) if peer is not None else load_rules()
+        if peer is not None:
+            rules["guide"] = guide_of(peer.rules)
         apply_rules(Global.game, multisystem.active, rules)
         if peer is not None:
-            guide = "켬" if guide_of(peer.rules) else "끔"
-            Global.game.log.add_msg(f"방장 룰: {rules_summary(rules)} · 유도선 {guide}")
+            Global.game.log.add_msg(f"방장 룰: {rules_summary(rules)}")
 
     Game._create_system = _create_system
 
@@ -1147,15 +1184,20 @@ def install_group_hud(tr=lambda s: s) -> None:
     PlayerStats.update = new_update
 
 
+def ai_stats(noise: float) -> Path:
+    """AI 학습 기록은 난이도(조준 오차)별: 쉬움 AI 의 실수가 어려움 AI 의 샷 선택에 섞이지 않게."""
+    return ROOT / "out" / f"pool3d_ai_{noise:g}.json"
+
+
 def ai_session(name: str, noise: float) -> dict:
-    ai = PoolAI(noise_deg=noise, path=ROOT / "out" / "pool3d_ai.json")
+    ai = PoolAI(noise_deg=noise, path=ai_stats(noise))
     g = ai.data["games"]
     print(f"AI 학습 기록: 샷 종류 {len(ai.data['shots'])}개, 전적 {g['won']}승 {g['lost']}패", flush=True)
     return dict(make=lambda: [Player(name), Player("AI", ai=ai)], ai=ai, count=True)
 
 
 def watch_session(noise: float) -> dict:
-    ai = PoolAI(noise_deg=noise, path=ROOT / "out" / "pool3d_ai.json")
+    ai = PoolAI(noise_deg=noise, path=ai_stats(noise))
     return dict(make=lambda: [Player("AI 1", ai=ai), Player("AI 2", ai=ai)], ai=ai)
 
 
@@ -1237,7 +1279,7 @@ def remove_keys() -> None:
             Action.rewind, Action.fast_forward, Action.introspect, Action.pick_ball, Action.parallel}
 
     def register_event(sequence, func, func_args=None):
-        if sequence == "space" or getattr(func, "__name__", "") == "change_speed":  # 재생 멈춤 / ↑↓ 재생 속도
+        if sequence in ("space", "v", "v-up") or getattr(func, "__name__", "") == "change_speed":  # 재생 멈춤 / 시점 옮기기(→ install_top_view) / ↑↓ 재생 속도
             return
         if func_args and func_args[0] in drop:
             return
@@ -1253,6 +1295,8 @@ def remove_keys() -> None:
         real = autils.CustomOnscreenText
 
         def text(*a, **k):
+            if k.get("text") == "Pan - [hold v + mouse]":
+                k["text"] = "Top view - [hold v]"
             t = real(*a, **k)
             if not tr(k.get("text", "x")):
                 t.hide()
@@ -1304,6 +1348,7 @@ def main() -> None:
     fast_stroke_power()
     fast_ball_models()
     prebuild_shot_animation()
+    net.RELAY[0] = net.relay_address(ROOT)
     sys.setswitchinterval(0.0005)  # 뒤 스레드(AI·샷 계산)가 GIL 을 오래 쥐어 화면 fps 가 떨어지는 것 방지 (기본 5ms)
 
     if args.no_ai:
@@ -1313,11 +1358,11 @@ def main() -> None:
     elif args.ai:
         set_session(**ai_session(args.name, args.noise))
     elif args.host:
-        srv = net.listen()
+        srv = net.listen(name=args.name)
         print(f"방 만들기: 상대는 {net.address(srv)} 로 참가. 기다리는 중...", flush=True)
-        from sim.pool3d_menu import host_rules
+        from sim.pool3d_menu import load_rules
 
-        set_session(**net_session(net.host(args.name, srv=srv, rules=host_rules()), host=True))
+        set_session(**net_session(net.host(args.name, srv=srv, rules=load_rules()), host=True))
     elif args.join:
         set_session(**net_session(net.join(args.join, args.name), host=False))
 
@@ -1331,6 +1376,7 @@ def main() -> None:
     ))
     install_players()
     install_guide()
+    install_top_view()
     install_ping()
     remove_keys()
     install_rules()
@@ -1339,6 +1385,8 @@ def main() -> None:
     install_ball_colors()
     tray.install()
     cue_angle.install()
+    shadow.install()
+    look.install()
     sys.argv = [sys.argv[0], *rest]
     run()
 

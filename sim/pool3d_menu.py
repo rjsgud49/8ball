@@ -31,11 +31,12 @@ LEVELS = {"쉬움": 1.5, "보통": 0.5, "어려움": 0.2}
 # 룰 설정 (AI 대전·같은 PC 2인에 적용. 친구와 대전은 방장의 룰 → 참가자에게 보내 양쪽이 같게)
 RULES_PATH = STATE.parent / "rules.json"
 RULE_CHOICES = {  # 키: (이름, [(값, 보이는 글자)...]) — 첫 값이 기본
-    "call_shot": ("콜샷", [(True, "켬 (넣을 공·포켓 지정)"), (False, "끔 (자기 공 아무거나)")]),
-    "bih": ("반칙 시 공 프리", [("anywhere", "아무 데나"), ("behind_line", "헤드라인 뒤에서만")]),
+    "call_shot": ("콜샷", [(True, "켬"), (False, "끔")]),
+    "bih": ("반칙 시 공 프리", [("anywhere", "아무 데나"), ("behind_line", "헤드라인 뒤")]),
     "three_foul": ("3연속 반칙 패배", [(True, "켬"), (False, "끔")]),
-    "cloth": ("당구대 천", [("normal", "보통"), ("fast", "빠름 (공이 오래 굴러감)"), ("slow", "느림")]),
+    "cloth": ("당구대 천", [("normal", "보통"), ("fast", "빠름"), ("slow", "느림")]),
     "cushion": ("쿠션 탄성", [("normal", "보통"), ("bouncy", "강함"), ("dead", "약함")]),
+    "guide": ("유도선", [(True, "켬"), (False, "끔")]),
 }
 
 
@@ -56,19 +57,14 @@ def load_rules() -> dict:
 
 def rules_summary(rules: dict) -> str:
     """메인 메뉴에 보일 한 줄: 기본과 다른 것만."""
-    changed = [f"{name} {dict(choices)[rules[k]].split(' (')[0]}" for k, (name, choices) in RULE_CHOICES.items()
+    changed = [f"{name} {dict(choices)[rules[k]]}" for k, (name, choices) in RULE_CHOICES.items()
                if rules[k] != choices[0][0]]
     more = f" 외 {len(changed) - 2}개" if len(changed) > 2 else ""  # 한 줄에 두 개까지만 들어감
     return " · ".join(changed[:2]) + more or "기본 규칙"
 
 
-def host_rules() -> dict:
-    """방을 만들 때 참가자에게 보낼 것: 룰 + 조준 가이드라인 (친구와 대전은 둘 다 방장 설정)."""
-    return {**load_rules(), "guide": options.O["guide"]}
-
-
 def guide_of(rules) -> bool:
-    """방장이 보낸 가이드라인 설정. 없으면(가이드라인이 없던 v1.0.4 이하 방장) 끔."""
+    """방장이 보낸 유도선 룰. 없으면(유도선이 없던 v1.0.4 이하 방장) 끔."""
     return isinstance(rules, dict) and rules.get("guide") is True
 
 
@@ -79,7 +75,8 @@ def save_rules(rules: dict) -> None:
 
 GUEST = STATE.parent / "guest_name.txt"
 
-S = SimpleNamespace(auth=None, acct=None, msg="", start=None, host=None, busy=False)
+S = SimpleNamespace(auth=None, acct=None, msg="", start=None, host=None, busy=False,
+                    rooms=None)  # rooms = 방 목록 (None = 아직 안 받음, 예외 = 서버에 못 닿음)
 
 
 def _say(msg: str, menu: str) -> None:
@@ -128,16 +125,6 @@ def my_name() -> str:
     return S.acct.nickname if S.acct else guest_name()
 
 
-def account_line() -> str:
-    if S.auth is None:
-        return f"닉네임: {my_name()} (계정 기능 꺼짐)"
-    if S.acct is None:
-        return f"로그인 안 함 · 게스트 '{my_name()}' (AI 대전만 가능)"
-    if S.acct.verified:
-        return f"로그인: {S.acct.nickname} ({S.acct.email})"
-    return f"{S.acct.email}: 이메일 인증 전 (계정 메뉴에서 '인증 확인')"
-
-
 def account_button() -> str:
     """메인 메뉴 오른쪽 위 (이메일은 계정 화면에서만)."""
     if S.auth is None:
@@ -150,7 +137,7 @@ def account_button() -> str:
 def check_login() -> None:
     """계정 기능이 켜져 있으면 인증된 계정만 멀티 가능. 상대에겐 닉네임만 보냄 (토큰을 주면 상대가 내 계정을 쓸 수 있음)."""
     if S.auth is not None and (S.acct is None or not S.acct.verified):
-        raise PermissionError("방 만들기/참가는 이메일 인증된 계정으로 로그인해야 합니다. (계정 메뉴)")
+        raise PermissionError("이메일 인증된 계정으로 로그인하세요.")
 
 
 def _input(name: str, initial: str = "", hide: bool = False, on_enter=None) -> MenuInput:
@@ -313,11 +300,11 @@ class MainMenu(_Menu):
         if S.msg:
             self.label(S.msg, L, 0.46, 0.042, GREEN, wrap=-2 * L)
             S.msg = ""
-        for i, (title, sub, balls, go) in enumerate((
-                ("AI 대전", "혼자 연습 · 난이도 3단계", (8,), MenuNavigator.go_to_menu("pool3d_ai")),
-                ("친구와 대전", "방 만들기 · 참가", (1, 9), MenuNavigator.go_to_menu("pool3d_net")),
-                ("같은 PC 2인", "번갈아 치기", (2, 10), lambda: S.start.manual(my_name())))):
-            self.card(L + i * (W + gap), W, title, sub, balls, go)
+        for i, (title, balls, go) in enumerate((
+                ("AI 대전", (8,), MenuNavigator.go_to_menu("pool3d_ai")),
+                ("친구와 대전", (1, 9), MenuNavigator.go_to_menu("pool3d_net")),
+                ("같은 PC 2인", (2, 10), lambda: S.start.manual(my_name())))):
+            self.card(L + i * (W + gap), W, title, balls, go)
         self.small(_btn(f"룰: {rules_summary(load_rules())}  ›", MenuNavigator.go_to_menu("pool3d_rules"), w=1.58,
                         h=0.1, scale=0.042), L, -0.6)
         self.small(_btn("설정", MenuNavigator.go_to_menu("pool3d_settings"), w=0.35, h=0.1, scale=0.044, center=True),
@@ -328,14 +315,13 @@ class MainMenu(_Menu):
         self.put(b.button, x, y)
         self.elements.add(b)
 
-    def card(self, x: float, w: float, title: str, sub: str, balls: tuple, go) -> None:
+    def card(self, x: float, w: float, title: str, balls: tuple, go) -> None:
         from direct.gui.OnscreenImage import OnscreenImage
         from panda3d.core import TransparencyAttrib
 
         b = _btn(title, go, w=w, h=0.8, scale=0.085, center=True)
         b.button["text_pos"] = (w / 2, -0.16)
         self.small(b, x, -0.04)
-        self.label(sub, x + w / 2, -0.3, 0.042, DIM, center=True)
         for k, n in enumerate(balls):
             img = OnscreenImage(image=S.start.ball_icon(n), scale=0.1, parent=self.area.getCanvas(),
                                 pos=(x + w / 2 + (k - (len(balls) - 1) / 2) * 0.22, 0, 0.14))
@@ -388,9 +374,6 @@ class _OptionsMenu(_Menu):
         self.section("조작")
         self.add_slider("조준 감도", options.O["aim"], *options.SENS, sens("aim"))
         self.add_slider("스트로크 감도", options.O["stroke"], *options.SENS, sens("stroke"))
-        self.add_button(_btn("유도선 (조준 가이드라인)", lambda: self._redraw(lambda v: options.O.update(guide=v),
-                                                              not options.O["guide"])),
-                        "켬" if options.O["guide"] else "끔")
         self.section("소리")
         self.add_slider("소리 크기", options.volume(), 0, 1, vol)
         self.section("화면")
@@ -423,7 +406,7 @@ class SettingsMenu(_OptionsMenu):
         self.head()
         self.add_options()
         self.section("게임")
-        for key, label in (("three_dimensional", "3D 물리 (공이 뜨고 튐, 계산 느림)"), ("enforce_rules", "규칙 적용")):
+        for key, label in (("three_dimensional", "3D 물리 (느림)"), ("enforce_rules", "규칙 적용")):
             on = getattr(settings.gameplay, key)
             self.add_button(_btn(label, lambda k=key, v=not on: self._redraw(lambda x: self._game(k, x), v)),
                             "켬" if on else "끔")
@@ -489,7 +472,7 @@ class RulesMenu(_Menu):
 
     def populate(self) -> None:
         self.head()
-        self.add_text(MenuText.create(text="누르면 바뀝니다. 다음 판부터 적용 (친구와 대전은 방을 만든 사람의 룰)."))
+        self.add_text(MenuText.create(text="다음 판부터 적용 · 친구와 대전은 방장 룰"))
         rules = load_rules()
         for key, (label, choices) in RULE_CHOICES.items():
             values = [v for v, _ in choices]
@@ -514,7 +497,6 @@ class AIMenu(_Menu):
 
     def populate(self) -> None:
         self.head()
-        self.add_text(MenuText.create(text="난이도를 고르면 바로 시작합니다."))
         for label, noise in LEVELS.items():
             self.add_button(_btn(label, lambda n=noise: S.start.ai(my_name(), n)))
 
@@ -522,17 +504,65 @@ class AIMenu(_Menu):
 class NetMenu(_Menu):
     name = "pool3d_net"
     title_text = "친구와 대전"
+    SHOWN, EVERY = 8, 3.0  # 화면에 들어가는 방 수, 목록 새로고침 간격 (초)
 
     def populate(self) -> None:
+        msg = S.msg
         self.head()
         if S.auth is not None and not (S.acct and S.acct.verified):
-            self.add_text(MenuText.create(text="이메일 인증된 계정으로 로그인해야 합니다."))
+            self.add_text(MenuText.create(text="이메일 인증된 계정으로 로그인하세요."))
             self.add_button(_btn("계정 메뉴로", MenuNavigator.go_to_menu("pool3d_account")))
             return
-        self.add_text(MenuText.create(text=f"내 IP: {net.local_ip()}"))
-        self.add_button(_btn("방 만들기", self.host))
-        self.inp("ip", "상대 IP", on_enter=lambda _: self.join())
-        self.add_button(_btn("참가", self.join))
+        self.add_button(_btn("방 만들기", self.host, primary=True))
+        if net.RELAY[0] is not None:
+            self.section("방 목록")
+            if isinstance(S.rooms, list):
+                for code, name in S.rooms[:self.SHOWN]:
+                    self.add_button(_btn(f"{name}의 방", lambda c=code: self.join(c)), "참가")
+            if not isinstance(S.rooms, Exception):
+                if not S.rooms:
+                    self.add_text(MenuText.create(text="불러오는 중..." if S.rooms is None else "아직 열린 방이 없습니다."))
+                return self.watch(msg)
+            self.add_text(MenuText.create(text="서버에 연결할 수 없습니다. 같은 공유기에서는 IP 로 참가할 수 있습니다."))
+            S.rooms = None  # 다음에 이 화면을 열면 다시 시도
+        self.inp("ip", "상대 IP", on_enter=lambda _: self.join(self.value("ip")))
+        self.add_button(_btn("참가", lambda: self.join(self.value("ip"))))
+
+    def watch(self, msg: str) -> None:
+        """이 화면이 떠 있는 동안 EVERY 초마다 목록을 새로 받아, 달라졌을 때만 다시 그림 (보이던 안내 msg 는 유지)."""
+        from pooltool.ani import tasks
+
+        box = {"next": 0.0, "thread": None}
+
+        def fetch():
+            try:
+                box["got"] = net.relay_rooms(net.RELAY[0])
+            except (OSError, ValueError) as e:
+                box["got"] = e
+
+        def poll(task):
+            if S.busy:
+                return task.cont
+            if box["thread"] is None:
+                if task.time >= box["next"]:
+                    box["thread"] = threading.Thread(target=fetch, daemon=True)
+                    box["thread"].start()
+            elif not box["thread"].is_alive():
+                box.update(thread=None, next=task.time + self.EVERY)
+                if box["got"] != S.rooms:
+                    S.rooms = box["got"]
+                    _say(msg, self.name)
+                    return task.done
+            return task.cont
+
+        tasks.remove("pool3d_rooms")
+        tasks.add(poll, "pool3d_rooms")
+
+    def hide(self) -> None:
+        from pooltool.ani import tasks
+
+        tasks.remove("pool3d_rooms")
+        super().hide()
 
     def host(self) -> None:
         def ready(r, err):
@@ -540,12 +570,12 @@ class NetMenu(_Menu):
                 return _say(str(err) if isinstance(err, PermissionError) else f"방 만들기 실패: {err}",
                             self.name)
             _, srv = r
-            S.host = {"stop": threading.Event(), "res": {}, "addr": net.address(srv)}
+            S.host = {"stop": threading.Event(), "res": {}, "addr": net.address(srv), "relay": isinstance(srv, net.RelayRoom)}
             h, name = S.host, my_name()
 
             def wait():
                 try:
-                    h["res"]["peer"] = net.host(name, stop=h["stop"], srv=srv, rules=host_rules())
+                    h["res"]["peer"] = net.host(name, stop=h["stop"], srv=srv, rules=load_rules())
                 except (OSError, ConnectionError) as e:
                     h["res"]["err"] = e
 
@@ -553,10 +583,10 @@ class NetMenu(_Menu):
             h["thread"].start()
             MenuRegistry.show_menu("pool3d_host")
 
-        _bg(self.name, lambda: (check_login(), net.listen()), ready)
+        _bg(self.name, lambda: (check_login(), net.listen(name=my_name())), ready)
 
-    def join(self) -> None:
-        ip = self.value("ip")
+    def join(self, ip: str) -> None:
+        """ip = 상대 IP, 또는 목록에서 고른 방의 코드."""
         if not ip:
             return _say("상대 IP 를 입력하세요.", self.name)
 
@@ -564,7 +594,7 @@ class NetMenu(_Menu):
             if isinstance(err, PermissionError):
                 return _say(str(err), self.name)
             if err is not None:
-                return _say(f"{ip} 에 접속 못 함: {err}", self.name)
+                return _say(f"접속 못 함: {err}", self.name)
             S.start.net(peer, host=False)
 
         def go():
@@ -580,8 +610,13 @@ class HostWaitMenu(_Menu):
 
     def populate(self) -> None:
         self.head(back=None)
-        addr = S.host["addr"] if S.host else net.local_ip()
-        self.add_text(MenuText.create(text=f"상대에게 {addr} 를 알려 주세요. (상대: '참가' 칸에 그대로 입력)"))
+        if S.host and S.host["relay"]:
+            self.add_text(MenuText.create(text=f"방 목록에 '{my_name()}의 방' 으로 보입니다."))
+        else:
+            addr = S.host["addr"] if S.host else net.local_ip()
+            self.add_text(MenuText.create(text=f"내 주소: {addr}"))
+            if net.RELAY[0] is not None:
+                self.add_text(MenuText.create(text="중계 서버 연결 실패: 같은 공유기에서만 참가 가능"))
         self.add_button(_btn("취소", self.cancel))
         from pooltool.ani import tasks
 
@@ -630,9 +665,9 @@ class AccountMenu(_Menu):
             self.add_button(_btn("가입", self.signup))
             self.add_button(_btn("비밀번호 찾기", self.reset))
             return
-        self.add_text(MenuText.create(text=account_line()))
+        self.add_text(MenuText.create(text=a.email + ("" if a.verified else " · 인증 전")))
         if not a.verified:
-            self.add_button(_btn("인증 확인 (메일의 버튼을 누른 뒤)", self.check))
+            self.add_button(_btn("인증 확인", self.check))
             self.add_button(_btn("인증 메일 다시 보내기", self.resend))
         self.inp("nick", "닉네임", a.nickname, on_enter=lambda _: self.rename())
         self.add_button(_btn("닉네임 변경", self.rename))
@@ -666,20 +701,20 @@ class AccountMenu(_Menu):
     def signup(self) -> None:
         email, pw, nick = self.value("email"), self.value("pw"), self.value("nick")
         if not email or not pw:
-            return _say("이메일, 비밀번호(6자 이상), 닉네임을 입력하고 '가입'.", self.name)
+            return _say("이메일과 비밀번호(6자 이상)를 입력하세요.", self.name)
         self._run(lambda: S.auth.sign_up(email, pw, nick or email.split("@")[0]),
-                  f"{email} 로 인증 메일을 보냈습니다. 메일의 버튼을 누른 뒤 '인증 확인'.")
+                  f"{email} 로 인증 메일을 보냈습니다.")
 
     def reset(self) -> None:
         email = self.value("email")
         if not email:
-            return _say("위에 이메일을 입력한 뒤 누르세요.", self.name)
+            return _say("이메일을 입력하세요.", self.name)
         self._run(lambda: S.auth.reset_password(email), f"{email} 로 비밀번호 재설정 메일을 보냈습니다.")
 
     def check(self) -> None:
         self._run(lambda: S.auth.refresh(S.acct.refresh_token),
-                  lambda: "인증 완료! 이제 친구와 대전을 할 수 있습니다." if S.acct.verified
-                  else "아직 인증되지 않았습니다. 메일의 인증 버튼을 눌러 주세요.")
+                  lambda: "인증 완료!" if S.acct.verified
+                  else "아직 인증 전입니다. 메일의 버튼을 누르세요.")
 
     def resend(self) -> None:
         self._run(lambda: S.auth.send_verification(S.acct.id_token), "인증 메일을 다시 보냈습니다.")

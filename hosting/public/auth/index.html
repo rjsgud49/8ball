@@ -78,10 +78,10 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&
   try {
     if (mode === "verifyEmail") {
       const r = await call("update", { oobCode: code });
-      show("이메일 인증 완료!", `<b>${esc(r.email || "")}</b> 인증이 끝났습니다.<br>게임으로 돌아가 <b>인증 확인</b>을 누르면 멀티 대전을 할 수 있어요.`, true);
+      show("이메일 인증 완료!", `<b>${esc(r.email || "")}</b> <br>게임에서 <b>인증 확인</b>을 누르세요.`, true);
     } else if (mode === "resetPassword") {
       const r = await call("resetPassword", { oobCode: code });  // 코드 확인 (비밀번호 없이 부르면 이메일만 돌려줌)
-      show("새 비밀번호 정하기", `<b>${esc(r.email || "")}</b> 계정의 새 비밀번호를 입력하세요.`);
+      show("새 비밀번호 정하기", `<b>${esc(r.email || "")}</b> `);
       $("reset").hidden = false;
       $("reset").onsubmit = async (e) => {
         e.preventDefault();

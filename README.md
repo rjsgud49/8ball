@@ -8,8 +8,10 @@
 ## 설치 (Windows 11, Python 3.11+)
 ```powershell
 python -m venv .venv; .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements.txt                          # 비전/오버레이
+pip install -r requirements-3d.txt                       # 3D 당구 + exe 빌드 (선택, 같은 .venv 에)
 ```
+`python -m pytest` = 전체 테스트 (requirements-3d.txt 를 안 깔았으면 3D 테스트는 건너뜀).
 > `opencv-python-headless`가 같이 깔려 있으면 cv2 창이 안 뜹니다 (`The function is not implemented`).
 > `pip uninstall -y opencv-python-headless opencv-python; pip install opencv-python`
 > 창 없이도 `--save out --no-gui` 로 결과 이미지를 저장해서 볼 수 있습니다.
@@ -50,13 +52,21 @@ python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미�
 - **AI 대전** (`sim/match.py`): 스핀 시뮬 위에서 나 vs AI 로컬 8볼. `python sim/match.py --level easy|normal|hard`.
   마우스 조준·클릭으로 치기, 휠/1~0 파워, W/S 밀어/끌어, A/D 옆회전, R 새 게임. 간이 8볼 규칙(파울 → 공 프리, 8번 일찍 넣으면 패배).
 - **3D 당구** (`sim/pool3d.py`): 오픈소스 [pooltool](https://github.com/ekiefl/pooltool) (Apache 2.0) 8볼 + 한글 + AI 상대 + 1:1 네트워크 대전.
-  `python -m venv .venv; .venv\Scripts\pip install pooltool-billiards --extra-index-url https://archive.panda3d.org/` →
-  `.venv\Scripts\python sim/pool3d.py` (전체화면, 게임 안 메뉴: AI 대전 · 친구와 대전(방 만들기/IP 참가) · 같은 PC 2인, 오른쪽 위 닉네임 = 계정(로그인/가입/닉네임), 아래 = 룰 · 설정 · 종료. `--windowed` = 창 모드). 게임 끝나면 R = 다시 하기, Esc = 메뉴. 게임 중 Esc = 설정창(감도 · 소리 · 화면).
-  AI(`sim/pool3d_ai.py`)는 후보 샷을 pooltool 물리+규칙으로 미리 쳐 보고 고르며, 실제 결과를 `out/pool3d_ai.json` 에 쌓아 학습.
-  네트워크(`sim/pool3d_net.py`)는 서버 없이 TCP 50555, 샷마다 큐 값 + 공 위치 전송. 한글은 `sim/pool3d_ko.py`.
-  EXE: `.venv\Scripts\python -m PyInstaller --noconfirm --name pool3d --windowed --distpath dist3d --workpath build3d --specpath build3d --paths . --collect-all pooltool --collect-all panda3d --collect-all direct --collect-all simplepbr --collect-all gltf --collect-all numba --collect-all llvmlite --hidden-import sim.pool3d_ko --hidden-import sim.pool3d_ai --hidden-import sim.pool3d_net --hidden-import sim.pool3d_auth --hidden-import sim.pool3d_menu sim/pool3d.py` → `dist3d/pool3d/` (약 460MB, zip 약 200MB).
+  `.venv\Scripts\pip install -r requirements-3d.txt` →
+  `.venv\Scripts\python sim/pool3d.py` (전체화면, 게임 안 메뉴: AI 대전 · 친구와 대전(방 만들기 / 방 목록에서 참가) · 같은 PC 2인, 오른쪽 위 닉네임 = 계정(로그인/가입/닉네임), 아래 = 룰 · 설정 · 종료. `--windowed` = 창 모드). 게임 끝나면 R = 다시 하기, Esc = 메뉴. 게임 중 Esc = 설정창(감도 · 소리 · 화면).
+  AI(`sim/pool3d_ai.py`)는 후보 샷을 pooltool 물리+규칙으로 미리 쳐 보고 고르며, 실제 결과를 난이도별로 `out/pool3d_ai_<조준 오차>.json` 에 쌓아 학습.
+  네트워크(`sim/pool3d_net.py`)는 샷마다 큐 값 + 공 위치 전송. 중계 서버가 있으면 방 목록에서 만나고 (포트포워딩 불필요),
+  없으면 방장 PC 로 직접 TCP 50555 (같은 공유기 / 포트포워딩). 한글은 `sim/pool3d_ko.py`.
+  **중계 서버** (`sim/pool3d_relay.py`, 표준 라이브러리만): 인터넷에서 닿는 서버(작은 VPS 하나면 충분, 한 판 1MB 안팎)에서
+  `python sim/pool3d_relay.py` (TCP 50556 열기) → 게임 폴더(exe 옆 또는 프로젝트 폴더)의 `relay.txt` 에 `서버주소` 또는 `서버주소:포트`
+  (환경변수 `POOL3D_RELAY` 도 됨). 방을 만들면 "닉네임의 방" 으로 목록에 보이고 (같은 서버를 쓰는 누구에게나) 상대는 눌러서 참가. 서버에 못 닿으면 IP 직접 접속.
+  게임과 서버는 같은 버전으로 (예전 서버는 방 목록을 모름).
+  리눅스에서 계속 켜 두기: systemd 서비스로 `ExecStart=/usr/bin/python3 /opt/pool3d/pool3d_relay.py`, `Restart=always`.
+  Python 없는 윈도우 PC용 exe: `pyinstaller --onefile --name pool3d-relay --distpath dist3d/relay --workpath build3d/relay --specpath build3d/relay sim/pool3d_relay.py`
+  → `dist3d/relay/pool3d-relay.exe` 하나만 옮겨 실행 (`--port N` 으로 포트 변경, 방화벽에서 TCP 50556 인바운드 허용).
+  EXE: `.venv\Scripts\python -m PyInstaller --noconfirm --name pool3d --windowed --distpath dist3d --workpath build3d --specpath build3d --paths . --collect-all pooltool --collect-all panda3d --collect-all direct --collect-all simplepbr --collect-all gltf --collect-all numba --collect-all llvmlite --hidden-import sim.pool3d_ko --hidden-import sim.pool3d_ai --hidden-import sim.pool3d_net --hidden-import sim.pool3d_auth --hidden-import sim.pool3d_menu sim/pool3d.py` → `dist3d/pool3d/` (약 460MB, zip 약 200MB). 배포할 땐 `firebase_api_key.txt`, `relay.txt` 를 exe 옆에.
   빌드 뒤 zip 전에 `dist3d/pool3d/pool3d.exe --warmup` 한 번 (물리 코드 컴파일 약 1분 → exe 폴더에 캐시, 안 하면 받은 사람이 첫 판에 1분 기다림).
-  AMD 그래픽에서 simplepbr 이 죽어서 PBR 없이 그림. 시작하자마자 죽으면 `~/.config/pooltool/general.yaml` 의 `gl_version` 을 3.3 으로.
+  AMD 그래픽에서 simplepbr(GLSL 3.30)이 죽어서 GLSL 1.20 전용 셰이더(`sim/pool3d_look.py`)로 그림. 셰이더를 못 쓰는 PC 에서는 저절로 기본 화면.
 - **시뮬 추천** (`sim/search.py`): 공이 멈추면 별도 프로세스에서 상위 샷 × 파워 3 × 당점 3 을 시뮬 → 들어가고 다음 샷이 가장 쉬운 조합을
   오버레이에 하늘색 점선(큐볼이 멈출 자리 + 당점/파워)으로. 3~8초 걸림.
 - **자가 학습** (`sim/selfplay.py`): 무작위 배치에서 실수 섞어 연속으로 쳐서 런아웃 길이로 planner 설정을 좌표 탐색.
@@ -74,7 +84,7 @@ python sim/evaluate.py vision --detector yolo  # Hough 와 같은 기준으로 �
 클래스 = 공 번호 0~15 라서 분류까지 모델이 함. 위치는 YOLO 박스 중심에 Hough 와 같은 서브픽셀 보정을 적용.
 
 | 합성 40장 기준 | Hough (기본) | YOLOv8n (25 epoch, CPU 학습 약 1시간) |
-|---|---|---|8
+|---|---|---|
 | recall / precision | 99% / 100% | 97% / 100% |
 | 번호 / solid·stripe | 100% / 100% | 95% / 97% |
 | 처리 시간 (프레임당) | ~20ms | ~27ms |
