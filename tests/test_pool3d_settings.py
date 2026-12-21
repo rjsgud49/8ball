@@ -51,7 +51,7 @@ def test_unused_keys_removed(monkeypatch):
     tasks.register_event("space", print)
     for seq, act in [("space", Action.exec_shot), ("space-up", Action.exec_shot), ("r", Action.restart_ani),
                      ("p-up", Action.prev_shot), ("n-up", Action.next_shot), ("z", Action.undo_shot),
-                     ("q", Action.pick_ball), ("v", Action.view), ("v-up", Action.move), ("arrow_left", Action.rewind), ("s", Action.stroke), ("a", Action.aim)]:
+                     ("q", Action.pick_ball), ("x", Action.power), ("v", Action.view), ("v-up", Action.move), ("arrow_left", Action.rewind), ("s", Action.stroke), ("a", Action.aim)]:
         tasks.register_event(seq, print, [act, True])
 
     def change_speed(x):

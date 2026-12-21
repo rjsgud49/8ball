@@ -50,6 +50,7 @@ class Peer:
                  srv=None, dial=None) -> None:
         self.name, self.peer_name, self.seed, self.sid = name, peer_name, seed, sid
         self.boxes: dict[str, queue.Queue] = defaultdict(queue.Queue)  # 메시지 종류별 (기다리는 동안 다른 종류를 버리지 않게)
+        self.aim: dict | None = None  # 상대가 조준하는 모습, 마지막 것만 (sim/pool3d_live.py)
         self.closed = False  # 완전히 끝 (상대가 나감 / GONE 초 동안 못 이음)
         self.up = False  # 지금 연결돼 있음
         self.down_since = 0.0
@@ -108,6 +109,9 @@ class Peer:
                     continue
                 if t == "pong":
                     self.rtt = time.monotonic() - msg["ts"]
+                    continue
+                if t == "aim":
+                    self.aim = msg
                     continue
                 s = msg.get("s", 0)
                 if s <= self._got:  # 다시 이어지며 두 번 온 것
@@ -192,7 +196,7 @@ class Peer:
         with self._lock:
             if msg["t"] == "ping":
                 msg = {**msg, "ack": self._got}
-            elif msg["t"] == "pong":
+            elif msg["t"] in ("pong", "aim"):
                 pass  # 번호 없음: 끊긴 동안의 것은 다시 보낼 필요 없음
             else:
                 self._seq += 1

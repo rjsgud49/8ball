@@ -55,9 +55,9 @@ python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미�
   `.venv\Scripts\pip install -r requirements-3d.txt` →
   `.venv\Scripts\python sim/pool3d.py` (전체화면, 게임 안 메뉴: AI 대전 · 친구와 대전(방 만들기 / 방 목록에서 참가) · 같은 PC 2인, 오른쪽 위 닉네임 = 계정(로그인/가입/닉네임), 아래 = 룰 · 설정 · 종료. `--windowed` = 창 모드). 게임 끝나면 R = 다시 하기, Esc = 메뉴. 게임 중 Esc = 설정창(감도 · 소리 · 화면).
   AI(`sim/pool3d_ai.py`)는 후보 샷을 pooltool 물리+규칙으로 미리 쳐 보고 고르며, 실제 결과를 난이도별로 `out/pool3d_ai_<조준 오차>.json` 에 쌓아 학습.
-  네트워크(`sim/pool3d_net.py`)는 샷마다 큐 값 + 공 위치 전송. 중계 서버가 있으면 방 목록에서 만나고 (포트포워딩 불필요),
+  네트워크(`sim/pool3d_net.py`)는 샷마다 큐 값 + 공 위치 전송. 조준하는 동안엔 큐 움직임도 초당 20번 보내 상대 화면에 바로 보임(`sim/pool3d_live.py`). 중계 서버가 있으면 방 목록에서 만나고 (포트포워딩 불필요),
   없으면 방장 PC 로 직접 TCP 50555 (같은 공유기 / 포트포워딩). 한글은 `sim/pool3d_ko.py`.
-  **중계 서버** (`sim/pool3d_relay.py`, 표준 라이브러리만): 인터넷에서 닿는 서버(작은 VPS 하나면 충분, 한 판 1MB 안팎)에서
+  **중계 서버** (`sim/pool3d_relay.py`, 표준 라이브러리만): 인터넷에서 닿는 서버(작은 VPS 하나면 충분, 한 판 몇 MB)에서
   `python sim/pool3d_relay.py` (TCP 50556 열기) → 게임 폴더(exe 옆 또는 프로젝트 폴더)의 `relay.txt` 에 `서버주소` 또는 `서버주소:포트`
   (환경변수 `POOL3D_RELAY` 도 됨). 방을 만들 때 그 방의 룰을 정하고 (메인 메뉴의 룰과 별개), "닉네임의 방" 으로 목록에 보이고 (같은 서버를 쓰는 누구에게나) 상대는 눌러서 참가. 서버에 못 닿으면 IP 직접 접속.
   게임과 서버는 같은 버전으로 (예전 서버는 방 목록을 모름).

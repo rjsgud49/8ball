@@ -55,6 +55,7 @@ from pooltool.ruleset.datatypes import Player, Ruleset  # noqa: E402
 from pooltool.system.datatypes import System  # noqa: E402
 
 from sim import pool3d_cue as cue_angle  # noqa: E402
+from sim import pool3d_live as live  # noqa: E402
 from sim import pool3d_look as look  # noqa: E402
 from sim import pool3d_net as net  # noqa: E402
 from sim import pool3d_options as options  # noqa: E402
@@ -227,6 +228,11 @@ def ai_stroke(V0: float, hz: int = 60) -> StrokeRecording:
     return StrokeRecording(positions=[float(x) for x in np.clip(xs, 0, None)], times=[float(t) for t in ts])
 
 
+def finish_stroke(x: float, V0: float) -> StrokeRecording:
+    """상대가 당기는 모습을 이미 봤을 때: 지금 보이는 자리(x)에서 공까지 치는 동작만."""
+    return StrokeRecording(positions=[x, 0.0], times=[0.0, min(max(x / max(V0, 0.1), 0.03), 0.15)])
+
+
 def fast_stroke_power() -> None:
     """pooltool 은 타격 직전 일정 시간의 평균 속도로 세기를 정하는데, 그보다 빨리 치면 포기하고 최저 세기(0.1 m/s)
     → 빠르게 칠수록 공이 안 나감. 그때는 백스윙 끝 ~ 타격의 평균 속도로 (pooltool 최대 속도까지)."""
@@ -245,6 +251,25 @@ def fast_stroke_power() -> None:
             return min(max(self.positions) / (strike - apex), max_stroke_speed)
 
     StrokeRecording.V0 = V0
+
+
+def power_bar_after_shot() -> None:
+    """파워 바 = 친 세기. 조준하는 동안엔 아직 정해지지 않았으니 0 (pooltool 은 상관없는 기본값 2 m/s 를 보여 줌)."""
+    from pooltool.ani import hud
+    from pooltool.system.datatypes import multisystem
+
+    update, init = hud.HUD.update_cue, hud.Power.init
+
+    def update_cue(self, *a, **k):
+        update(self, *a, **k)
+        if self.initialized and not multisystem.active.simulated:
+            self.elements[hud.HUDElement.power].set(0)
+
+    def power_init(self):
+        init(self)
+        self.set(0)
+
+    hud.HUD.update_cue, hud.Power.init = update_cue, power_init
 
 
 def stroke_while_calculating() -> None:
@@ -613,7 +638,7 @@ def aim_guide(system, phi: float) -> dict | None:
 
 
 def install_guide() -> None:
-    """내 차례에 조준·큐 당기는 동안 aim_guide 를 테이블 위에 그림 (룰 설정 → 유도선)."""
+    """내 차례(와 상대가 조준하는 모습이 보이는 동안)에 aim_guide 를 테이블 위에 그림 (룰 설정 → 유도선)."""
     from panda3d.core import LineSegs, NodePath
 
     holder = {"node": None, "key": None}
@@ -626,13 +651,13 @@ def install_guide() -> None:
     def task(t):
         game, mode = Global.game, Global.mode_mgr.mode if Global.mode_mgr else None
         on = getattr(game, "_rules", {}).get("guide")  # 판을 시작할 때 정해진 룰 (친구와 대전 = 방장 룰)
+        from pooltool.ani.scene import visual
+
         if (not on or mode not in (Mode.aim, Mode.stroke)
-                or game.active_player.is_ai):
+                or game.active_player.is_ai and not (WATCH["key"] == shot_key() and visual.cue.visible)):
             clear()
             return t.cont
         try:
-            from pooltool.ani.scene import visual
-
             system = visual.multisystem.active
             phi = (visual.cue.get_node("cue_stick_focus").getH() + 180) % 360
             key = (round(phi, 3), tuple(np.round(system.balls[system.cue.cue_ball_id].state.rvw[0], 5)))
@@ -756,6 +781,79 @@ def install_ping() -> None:
     Game.__init__ = new_init
 
 
+WATCH = {"key": None, "cur": None, "t": 0.0, "drawn": 0.0}  # 상대가 조준하는 모습: 어느 샷, 지금 보이는 값, 그때, 큐를 당긴 때
+
+
+def shot_key() -> list:
+    return [SESSION["games"], Global.game.shot_number]
+
+
+def install_live_aim() -> None:
+    """친구와 대전에서 내가 조준하는 모습을 상대에게 보냄 (보는 쪽은 watch_opponent)."""
+    sent = {"msg": None, "t": 0.0}
+
+    def task(t):
+        peer, game, now = SESSION["peer"], Global.game, time.monotonic()
+        mode = Global.mode_mgr.mode if Global.mode_mgr else None
+        if (peer is None or game is None or now - sent["t"] < 1 / live.HZ or game.active_player.is_ai
+                or mode not in (Mode.aim, Mode.stroke, Mode.call_shot, Mode.ball_in_hand)):
+            return t.cont
+        from pooltool.ani.scene import visual
+
+        cue = visual.multisystem.active.cue
+        pos = visual.balls[cue.cue_ball_id].get_node("pos").getPos()  # 옮기는 중인 공은 화면 위치만 바뀜
+        msg = live.message(shot_key(), cue, visual.cue.get_node("cue_stick").getX(), (pos[0], pos[1]),
+                           mode != Mode.ball_in_hand)
+        if msg != sent["msg"] or now - sent["t"] > live.KEEP:
+            sent.update(msg=msg, t=now)
+            peer.send(msg)
+        return t.cont
+
+    init = Game.__init__
+
+    def new_init(self, *a, **k):
+        init(self, *a, **k)
+        Global.task_mgr.add(task, "live_aim")
+
+    Game.__init__ = new_init
+
+
+def watch_opponent(mode: AimMode, peer: "net.Peer") -> None:
+    """상대 차례 매 프레임: 카메라는 내 마우스로, 큐와 큐볼은 상대가 움직이는 대로."""
+    from pooltool.ani.camera import cam
+    from pooltool.ani.hud import hud
+    from pooltool.ani.mouse import mouse
+
+    if not Global.base.win.get_properties().foreground:
+        mouse.touch()
+    elif mode.keymap[Action.zoom]:
+        cam.zoom_via_mouse()
+    else:
+        cam.rotate_via_mouse(fine_control=mode.keymap[Action.fine_control])
+
+    scene, now, key = mode.scene, time.monotonic(), shot_key()
+    system = scene.multisystem.active
+    to = live.check(peer.aim, key, system.table)
+    if to is None:  # 아직 앞 샷을 보고 있거나, 이 기능이 없는 버전
+        return
+    old = WATCH["cur"] if WATCH["key"] == key else None
+    cur = to if old is None else live.step(old, to, now - WATCH["t"])
+    WATCH.update(key=key, cur=cur, t=now)
+    if to["x"] > 0.01:
+        WATCH["drawn"] = now
+    cue, ball = system.cue, system.balls[system.cue.cue_ball_id]
+    if np.hypot(cur["bx"] - ball.state.rvw[0][0], cur["by"] - ball.state.rvw[0][1]) > 1e-4:
+        ball.state.rvw[0] = (cur["bx"], cur["by"], ball.params.R)
+        scene.balls[ball.id].set_render_state_as_object_state()
+        cam.move_fixation(scene.balls[ball.id].get_node("pos").getPos())
+    cue.set_state(**{k: cur[k] for k in ("phi", "theta", "a", "b")})
+    scene.cue.set_render_state_as_object_state()
+    scene.cue.get_node("cue_stick").setX(cur["x"])
+    (scene.cue.show if cur["cue"] else scene.cue.hide)()
+    if old is None or any(abs(old[k] - cur[k]) > 1e-4 for k in ("theta", "a", "b")):
+        hud.update_cue(cue, ball)
+
+
 def install_players() -> None:
     """SESSION["make"]() 로 매 판 선수를 만듦. ai 가 있는 선수(PoolAI 또는 net.RemotePlayer) 차례면 자동으로 침."""
     pending = {"thread": None, "decision": None, "overlay": None, "cat": None, "ai_shot": False, "dead": False,
@@ -871,15 +969,17 @@ def install_players() -> None:
                 if pending["gen"] == gen:
                     pending["decision"] = d
 
-            title = "AI thinking..." if isinstance(player.ai, PoolAI) else "Waiting for opponent..."
             clear_overlay()
-            pending["overlay"] = autils.TextOverlay(title=title, frame_color=(0, 0, 0, 0.3), title_pos=(0, 0, 0.6),
-                                                    text_scale=0.05)
-            pending["overlay"].show()
+            if isinstance(player.ai, PoolAI):  # 상대(사람)는 조준하는 모습이 보이므로 문구로 안 가림
+                pending["overlay"] = autils.TextOverlay(title="AI thinking...", frame_color=(0, 0, 0, 0.3),
+                                                        title_pos=(0, 0, 0.6), text_scale=0.05)
+                pending["overlay"].show()
             pending["thread"] = threading.Thread(target=think, daemon=True)
             pending["thread"].start()
             return task.cont
         if pending["thread"].is_alive():
+            if SESSION["peer"] is not None:
+                watch_opponent(self, SESSION["peer"])
             return task.cont
         d = pending["decision"]
         pending["thread"] = None
@@ -900,7 +1000,9 @@ def install_players() -> None:
         d.action.apply(system.cue)
         self.scene.cue.set_render_state_as_object_state()
         Global.mode_mgr.mode_stroked_from = Mode.aim
-        self.scene.record_stroke(ai_stroke(system.cue.V0))
+        seen = WATCH["key"] == shot_key() and time.monotonic() - WATCH["drawn"] < 1.0
+        self.scene.record_stroke(finish_stroke(self.scene.cue.get_node("cue_stick").getX(), system.cue.V0) if seen
+                                 else ai_stroke(system.cue.V0))
         AI_STROKE[0] = True
         system.strike()
         Global.mode_mgr.change_mode(Mode.calculate)
@@ -1271,12 +1373,12 @@ def default_60fps() -> None:
 def remove_keys() -> None:
     """pooltool 키 중 게임에 필요 없는 것을 등록하지 않고, 도움말(h)에서도 뺌.
     스페이스: 조준 땐 바로 치기, 공이 구를 땐 재생 일시정지 → 치려고 누르다 재생이 표시 없이 멈춰 게임이 멈춘 것처럼 보였음.
-    샷 취소(z)·다른 공으로 치기(q)는 AI/친구 대전에서 반칙이고 상대와 판이 갈림. 나머지는 재생·디버그용."""
+    샷 취소(z)·다른 공으로 치기(q)는 AI/친구 대전에서 반칙이고 상대와 판이 갈림. 파워(x)는 스페이스로 칠 때만 쓰던 값 (세기는 s 로 치는 속도). 나머지는 재생·디버그용."""
     from pooltool.ani import hud, tasks
 
     register = tasks.register_event
     drop = {Action.exec_shot, Action.restart_ani, Action.prev_shot, Action.next_shot, Action.undo_shot,
-            Action.rewind, Action.fast_forward, Action.introspect, Action.pick_ball, Action.parallel}
+            Action.rewind, Action.fast_forward, Action.introspect, Action.pick_ball, Action.parallel, Action.power}
 
     def register_event(sequence, func, func_args=None):
         if sequence in ("space", "v", "v-up") or getattr(func, "__name__", "") == "change_speed":  # 재생 멈춤 / 시점 옮기기(→ install_top_view) / ↑↓ 재생 속도
@@ -1291,16 +1393,20 @@ def remove_keys() -> None:
 
     init = hud.Help.init
 
-    def help_init(self):  # 번역이 빈 줄(= 뺀 기능)은 숨기고 그 자리를 다음 줄이 씀
-        real = autils.CustomOnscreenText
+    def help_init(self):  # 번역이 빈 줄(= 뺀 기능)은 숨기고 그 자리를 다음 줄이 씀. 줄 간격은 원래(0.06)보다 넓게
+        real, y = autils.CustomOnscreenText, [0.9]
 
         def text(*a, **k):
             if k.get("text") == "Pan - [hold v + mouse]":
                 k["text"] = "Top view - [hold v]"
+            shown = bool(tr(k.get("text", "x")))
+            if shown and k.get("parent") == Global.base.a2dTopLeft:  # 도움말 줄 (맨 위 'h' 안내 제외)
+                x, title = k["pos"][0], k["pos"][0] < -1.5
+                y[0] -= 0.115 if title else 0.07  # 제목 위는 더 띄움
+                k.update(pos=(x, y[0]), scale=k["scale"] * (0.8 if title else 1))
             t = real(*a, **k)
-            if not tr(k.get("text", "x")):
+            if not shown:
                 t.hide()
-                self.row_num -= 1
             return t
 
         autils.CustomOnscreenText = text
@@ -1309,7 +1415,14 @@ def remove_keys() -> None:
         finally:
             autils.CustomOnscreenText = real
 
-    hud.Help.init = help_init
+    toggle = hud.Help.toggle
+
+    def help_toggle(self):  # 게임 기록이 쌓이면 도움말 맨 아래와 겹침 → 도움말이 떠 있는 동안 숨김
+        toggle(self)
+        log = hud.hud.elements[hud.HUDElement.log_win]
+        (log.show if self.help_node.is_hidden() else log.hide)()
+
+    hud.Help.init, hud.Help.toggle = help_init, help_toggle
 
 
 def main() -> None:
@@ -1346,6 +1459,7 @@ def main() -> None:
     loading_screen()
     stroke_while_calculating()
     fast_stroke_power()
+    power_bar_after_shot()
     fast_ball_models()
     prebuild_shot_animation()
     net.RELAY[0] = net.relay_address(ROOT)
@@ -1375,6 +1489,7 @@ def main() -> None:
         resume=resume_game, leave=leave_game, ball_icon=ball_texture,
     ))
     install_players()
+    install_live_aim()
     install_guide()
     install_top_view()
     install_ping()
