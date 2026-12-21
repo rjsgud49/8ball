@@ -85,3 +85,15 @@ def test_guide_is_a_rule(monkeypatch, tmp_path):
     M.save_rules({"guide": False})
     assert M.load_rules()["guide"] is False and "유도선 끔" in M.rules_summary(M.load_rules())
     assert not M.guide_of(None) and not M.guide_of({}) and not M.guide_of({"guide": "yes"})
+
+
+def test_room_rules_are_separate(monkeypatch, tmp_path):
+    """방 만들 때 정하는 룰은 메인 메뉴의 룰을 따라가지도, 바꾸지도 않음."""
+    monkeypatch.setattr(M, "RULES_PATH", tmp_path / "rules.json")
+    monkeypatch.setattr(M, "ROOM_PATH", tmp_path / "room_rules.json")
+    monkeypatch.setattr(M.MenuRegistry, "show_menu", lambda name: None)
+    M.RulesMenu._set(M.RulesMenu, "cloth", "fast")
+    assert M.load_rules(M.ROOM_PATH) == M.check_rules(None)
+    M.RoomMenu._set(M.RoomMenu, "call_shot", False)
+    assert M.load_rules(M.ROOM_PATH) == M.check_rules({"call_shot": False})
+    assert M.load_rules() == M.check_rules({"cloth": "fast"})
