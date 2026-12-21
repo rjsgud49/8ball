@@ -24,6 +24,7 @@ from pooltool.ani.menu._registry import MenuNavigator
 
 from sim import pool3d_net as net
 from sim import pool3d_options as options
+from sim import pool3d_update as update
 from sim.pool3d_auth import STATE, Auth, AuthError, api_key
 
 LEVELS = {"쉬움": 1.5, "보통": 0.5, "어려움": 0.2}
@@ -77,7 +78,7 @@ def save_rules(rules: dict, path: Path | None = None) -> None:
 
 GUEST = STATE.parent / "guest_name.txt"
 
-S = SimpleNamespace(auth=None, acct=None, msg="", start=None, host=None, busy=False,
+S = SimpleNamespace(auth=None, acct=None, msg="", start=None, host=None, busy=False, root=None,
                     rooms=None)  # rooms = 방 목록 (None = 아직 안 받음, 예외 = 서버에 못 닿음)
 
 
@@ -299,8 +300,14 @@ class MainMenu(_Menu):
         w = node.calcWidth(node.getWtext()) * 0.044 + 0.07
         acct.button["frameSize"] = (0, w, -0.05, 0.05)
         self.small(acct, -L - w, 0.655)
+        self.label(f"v{update.VERSION}", -L, -0.74, 0.036, DIM, right=True)
+        if update.U.new:
+            self.small(_btn(f"새 버전 {update.U.new['tag']} · 업데이트  ›", MenuNavigator.go_to_menu("pool3d_update"), w=0.86,
+                            h=0.1, scale=0.044, primary=True), -L - 0.86, 0.49)
+        else:
+            self.watch_update()
         if S.msg:
-            self.label(S.msg, L, 0.46, 0.042, GREEN, wrap=-2 * L)
+            self.label(S.msg, L, 0.46, 0.042, GREEN, wrap=1.45)
             S.msg = ""
         for i, (title, balls, go) in enumerate((
                 ("AI 대전", (8,), MenuNavigator.go_to_menu("pool3d_ai")),
@@ -312,6 +319,22 @@ class MainMenu(_Menu):
         self.small(_btn("설정", MenuNavigator.go_to_menu("pool3d_settings"), w=0.35, h=0.1, scale=0.044, center=True),
                    -L - 0.76, -0.6)
         self.small(_btn("종료", MenuNavigator.quit_application, w=0.35, h=0.1, scale=0.044, center=True), -L - 0.35, -0.6)
+
+    def watch_update(self) -> None:
+        """새 버전 확인이 끝나면 (화면이 떠 있는 동안) 버튼이 나타나게 다시 그림."""
+        from pooltool.ani import tasks
+
+        def poll(task):
+            cur = MenuRegistry.get_current_menu()
+            if cur is None or cur.name != self.name:
+                return task.done
+            if update.U.new:
+                _say(S.msg, self.name)
+                return task.done
+            return task.cont
+
+        tasks.remove("pool3d_update_poll")
+        tasks.add(poll, "pool3d_update_poll")
 
     def small(self, b: MenuButton, x: float, y: float) -> None:
         self.put(b.button, x, y)
@@ -498,6 +521,55 @@ class RulesMenu(_Menu):
     def _reset(self) -> None:
         save_rules({}, self.path())
         MenuRegistry.show_menu(self.name)
+
+
+class UpdateMenu(_Menu):
+    """받는 동안 뒤로 나가 게임해도 됨. 다 받은 뒤 이 화면에 있을 때만 게임을 끄고 바꿈."""
+    name = "pool3d_update"
+    title_text = "업데이트"
+
+    def populate(self) -> None:
+        from pooltool.ani import tasks
+
+        u = update.U
+        self.head()
+        self.add_text(MenuText.create(text=f"v{update.VERSION} → {u.new['tag']} · {u.new['size'] / 1e6:.0f}MB"))
+        if u.state in ("", "fail"):
+            if u.state == "fail":
+                self.add_text(MenuText.create(text=f"실패: {u.err}. 다시 하거나 {update.PAGE} 에서 직접 받으세요."))
+            self.add_button(_btn("업데이트", self.go, primary=True))
+            return
+        self.add_text(MenuText.create(text="다 받으면 게임이 꺼졌다가 새 버전으로 다시 켜집니다."))
+        bar = self.label("", LEFT, self.y - 0.06, 0.06, GREEN, bold=True)
+        self.y -= 0.1
+
+        def poll(task):
+            if u.state == "fail":
+                MenuRegistry.show_menu(self.name)
+                return task.done
+            if u.state == "ready":
+                try:
+                    update.launch(S.root)
+                except OSError as e:
+                    u.state, u.err = "fail", str(e)
+                    return task.cont
+                MenuNavigator.quit_application()
+            text = f"받는 중 {u.pct}%" if u.pct < 99 else "확인하고 푸는 중..."
+            if bar["text"] != text:
+                bar["text"] = text
+            return task.cont
+
+        tasks.add(poll, "pool3d_update_bar")
+
+    def go(self) -> None:
+        update.start(S.root)
+        MenuRegistry.show_menu(self.name)
+
+    def hide(self) -> None:
+        from pooltool.ani import tasks
+
+        tasks.remove("pool3d_update_bar")
+        super().hide()
 
 
 class AIMenu(_Menu):
@@ -769,8 +841,8 @@ def install(root: Path, start) -> None:
     key = api_key(root)
     S.auth = Auth(key) if key else None
     S.acct = S.auth.load() if S.auth else None
-    S.start = start
-    for m in (MainMenu, SettingsMenu, PauseMenu, RulesMenu, AIMenu, NetMenu, RoomMenu,
+    S.start, S.root = start, root
+    for m in (MainMenu, SettingsMenu, PauseMenu, RulesMenu, UpdateMenu, AIMenu, NetMenu, RoomMenu,
               HostWaitMenu, AccountMenu, _gfx_menu()):
         MenuRegistry.register(m)
     _esc_goes_back()

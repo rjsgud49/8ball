@@ -61,6 +61,7 @@ from sim import pool3d_net as net  # noqa: E402
 from sim import pool3d_options as options  # noqa: E402
 from sim import pool3d_shadow as shadow  # noqa: E402
 from sim import pool3d_tray as tray  # noqa: E402
+from sim import pool3d_update as update  # noqa: E402
 from sim.pool3d_ai import PoolAI, on_table  # noqa: E402
 
 TABLE_8BALL = TableName.SEVEN_FOOT_SHOWOOD  # 문자열로 넣으면 설정 저장(StrEnum 직렬화)에서 죽음
@@ -94,6 +95,9 @@ def already_running() -> bool:
     from panda3d.core import loadPrcFileData
 
     k, u = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.windll.user32
+    if update.updating():
+        u.MessageBoxW(None, "업데이트하는 중입니다. 잠시 뒤 저절로 켜집니다.", TITLE, 0x40)
+        return True
     global _mutex  # 프로세스가 끝날 때까지 핸들 유지
     _mutex = k.CreateMutexW(None, False, "Local\\pool3d_single_instance")
     if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
@@ -1437,7 +1441,12 @@ def main() -> None:
     ap.add_argument("--windowed", action="store_true", help="전체화면 대신 창 모드")
     ap.add_argument("--english", action="store_true", help="한글 패치 끄기")
     ap.add_argument("--warmup", action="store_true", help="물리 코드만 컴파일(캐시)하고 끝 (빌드 때 씀)")
+    ap.add_argument("--finish-update", metavar="폴더", help="업데이트 마무리 (sim/pool3d_update.py 가 부름)")
+    ap.add_argument("--update-failed", metavar="이유", help="업데이트가 실패해 이전 버전으로 다시 켜짐")
     args, rest = ap.parse_known_args()
+    if args.finish_update:
+        update.finish(ROOT, Path(args.finish_update))
+        return
     if args.warmup:
         warm_physics()
         return
@@ -1488,6 +1497,10 @@ def main() -> None:
         net=lambda peer, host: play(**net_session(peer, host)),
         resume=resume_game, leave=leave_game, ball_icon=ball_texture,
     ))
+    if args.update_failed:
+        pool3d_menu.S.msg = f"업데이트하지 못해 이전 버전으로 켰습니다: {args.update_failed}"
+    if getattr(sys, "frozen", False):
+        update.begin(ROOT)
     install_players()
     install_live_aim()
     install_guide()
