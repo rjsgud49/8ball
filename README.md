@@ -55,9 +55,9 @@ python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미�
   `.venv\Scripts\pip install -r requirements-3d.txt` →
   `.venv\Scripts\python sim/pool3d.py` (전체화면, 게임 안 메뉴: AI 대전 · 친구와 대전(방 만들기 / 방 목록에서 참가) · 같은 PC 2인, 오른쪽 위 닉네임 = 계정(로그인/가입/닉네임), 아래 = 룰 · 설정 · 종료. `--windowed` = 창 모드). 게임 끝나면 R = 다시 하기, Esc = 메뉴. 게임 중 Esc = 설정창(감도 · 소리 · 화면).
   AI(`sim/pool3d_ai.py`)는 후보 샷을 pooltool 물리+규칙으로 미리 쳐 보고 고르며, 실제 결과를 난이도별로 `out/pool3d_ai_<조준 오차>.json` 에 쌓아 학습.
-  네트워크(`sim/pool3d_net.py`)는 샷마다 큐 값 + 공 위치 전송. 중계 서버가 있으면 방 목록에서 만나고 (포트포워딩 불필요),
+  네트워크(`sim/pool3d_net.py`)는 샷마다 큐 값 + 공 위치 전송. 조준하는 동안엔 큐 움직임도 초당 20번 보내 상대 화면에 바로 보임(`sim/pool3d_live.py`). 중계 서버가 있으면 방 목록에서 만나고 (포트포워딩 불필요),
   없으면 방장 PC 로 직접 TCP 50555 (같은 공유기 / 포트포워딩). 한글은 `sim/pool3d_ko.py`.
-  **중계 서버** (`sim/pool3d_relay.py`, 표준 라이브러리만): 인터넷에서 닿는 서버(작은 VPS 하나면 충분, 한 판 1MB 안팎)에서
+  **중계 서버** (`sim/pool3d_relay.py`, 표준 라이브러리만): 인터넷에서 닿는 서버(작은 VPS 하나면 충분, 한 판 몇 MB)에서
   `python sim/pool3d_relay.py` (TCP 50556 열기) → 게임 폴더(exe 옆 또는 프로젝트 폴더)의 `relay.txt` 에 `서버주소` 또는 `서버주소:포트`
   (환경변수 `POOL3D_RELAY` 도 됨). 방을 만들 때 그 방의 룰을 정하고 (메인 메뉴의 룰과 별개), "닉네임의 방" 으로 목록에 보이고 (같은 서버를 쓰는 누구에게나) 상대는 눌러서 참가. 서버에 못 닿으면 IP 직접 접속.
   게임과 서버는 같은 버전으로 (예전 서버는 방 목록을 모름).
@@ -66,6 +66,8 @@ python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미�
   → `dist3d/relay/pool3d-relay.exe` 하나만 옮겨 실행 (`--port N` 으로 포트 변경, 방화벽에서 TCP 50556 인바운드 허용).
   EXE: `.venv\Scripts\python -m PyInstaller --noconfirm --name pool3d --windowed --distpath dist3d --workpath build3d --specpath build3d --paths . --collect-all pooltool --collect-all panda3d --collect-all direct --collect-all simplepbr --collect-all gltf --collect-all numba --collect-all llvmlite --hidden-import sim.pool3d_ko --hidden-import sim.pool3d_ai --hidden-import sim.pool3d_net --hidden-import sim.pool3d_auth --hidden-import sim.pool3d_menu sim/pool3d.py` → `dist3d/pool3d/` (약 460MB, zip 약 200MB). 배포할 땐 `firebase_api_key.txt`, `relay.txt` 를 exe 옆에.
   빌드 뒤 zip 전에 `dist3d/pool3d/pool3d.exe --warmup` 한 번 (물리 코드 컴파일 약 1분 → exe 폴더에 캐시, 안 하면 받은 사람이 첫 판에 1분 기다림).
+  **자동 업데이트** (`sim/pool3d_update.py`, exe 만): 켤 때 GitHub 최신 릴리스를 확인해 새 버전이면 메인 메뉴에 버튼. 릴리스할 땐 `VERSION` 을 태그와 같게 올리고 빌드,
+  에셋 이름은 `pool3d-win64.zip` (안에 `pool3d/` 폴더 하나, `out/` 빼고). `relay.txt` 도 zip 의 것으로 바뀌므로 서버 주소를 바꾸면 새 릴리스로 전달됨.
   AMD 그래픽에서 simplepbr(GLSL 3.30)이 죽어서 GLSL 1.20 전용 셰이더(`sim/pool3d_look.py`)로 그림. 셰이더를 못 쓰는 PC 에서는 저절로 기본 화면.
 - **시뮬 추천** (`sim/search.py`): 공이 멈추면 별도 프로세스에서 상위 샷 × 파워 3 × 당점 3 을 시뮬 → 들어가고 다음 샷이 가장 쉬운 조합을
   오버레이에 하늘색 점선(큐볼이 멈출 자리 + 당점/파워)으로. 3~8초 걸림.
