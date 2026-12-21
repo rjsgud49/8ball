@@ -55,6 +55,7 @@ from pooltool.ruleset.datatypes import Player, Ruleset  # noqa: E402
 from pooltool.system.datatypes import System  # noqa: E402
 
 from sim import pool3d_cue as cue_angle  # noqa: E402
+from sim import pool3d_look as look  # noqa: E402
 from sim import pool3d_net as net  # noqa: E402
 from sim import pool3d_options as options  # noqa: E402
 from sim import pool3d_shadow as shadow  # noqa: E402
@@ -1385,6 +1386,7 @@ def main() -> None:
     tray.install()
     cue_angle.install()
     shadow.install()
+    look.install()
     sys.argv = [sys.argv[0], *rest]
     run()
 

@@ -1,5 +1,5 @@
 """들어간 공을 당구대 짧은 쪽(랙 쪽) 바깥 레일로 굴려 들어간 순서대로 진열. 보이기만 하는 것: 물리·규칙은 그대로.
-당구대 모델은 안 바꾸고 레일만 상자 몇 개로 만들어 붙임."""
+당구대 모델은 안 바꾸고, 같은 나무·천 텍스처를 입힌 레일을 만들어 붙임."""
 from __future__ import annotations
 
 import functools
@@ -9,6 +9,8 @@ import numpy as np
 import pooltool.constants as const
 from pooltool.ani.globals import Global
 from pooltool.events.datatypes import EventType
+
+from sim import pool3d_look as look
 
 DROP = 0.25  # 초: 포켓에 떨어지는 게 보인 뒤 레일에 나타남
 ACCEL, SPEED = 0.35, 0.35  # 레일 기울기로 붙는 속도 (m/s², 나올 때 m/s)
@@ -96,32 +98,54 @@ def click_sound():
     return Global.base.loader.loadSfx(Filename.from_os_specific(str(sound_dir / "ball.ogg")))
 
 
-def _box(parent, lo, hi, color):
-    """색칠한 직육면체. 조명 대신 면 방향별 밝기 (얇은 벽이 멀리서 점선처럼 깜빡이지 않게)."""
-    from panda3d.core import Geom, GeomNode, GeomTriangles, GeomVertexData, GeomVertexFormat, GeomVertexWriter
+def _round(x0: float, z0: float, x1: float, z1: float, r: float) -> list[tuple]:
+    """모서리를 둥글린 네모 단면: (x, z, 바깥 방향 x, z)."""
+    pts = []
+    for k, (cx, cz) in enumerate(((x1 - r, z1 - r), (x0 + r, z1 - r), (x0 + r, z0 + r), (x1 - r, z0 + r))):
+        for a in np.linspace(k, k + 1, 6) * math.pi / 2:
+            pts.append((cx + r * math.cos(a), cz + r * math.sin(a), math.cos(a), math.sin(a)))
+    return pts + pts[:1]
 
-    data = GeomVertexData("box", GeomVertexFormat.getV3c4(), Geom.UHStatic)
-    v, c = (GeomVertexWriter(data, k) for k in ("vertex", "color"))
+
+def _extrude(parent, profile: list[tuple], y0: float, y1: float, caps: bool = True):
+    """단면을 y0~y1 로 길게 늘인 모양. 텍스처는 45cm 마다 반복, 결은 길이 방향."""
+    from panda3d.core import (Geom, GeomNode, GeomTriangles, GeomVertexData, GeomVertexFormat, GeomVertexWriter,
+                              Material)
+
+    data = GeomVertexData("tray", GeomVertexFormat.getV3n3t2(), Geom.UHStatic)
+    v, n, t = (GeomVertexWriter(data, k) for k in ("vertex", "normal", "texcoord"))
     tri = GeomTriangles(Geom.UHStatic)
-    for axis in range(3):
-        for side in (0, 1):
-            u, w = (axis + 1) % 3, (axis + 2) % 3
-            shade = (0.8, 0.7, 1.0 if side else 0.4)[axis]
-            first = data.getNumRows() if axis or side else 0
-            for a, b in ((0, 0), (1, 0), (1, 1), (0, 1)):
-                p = [0.0] * 3
-                p[axis], p[u], p[w] = (lo, hi)[side][axis], (lo, hi)[a][u], (lo, hi)[b][w]
-                v.addData3(*p)
-                c.addData4(*(k * shade for k in color[:3]), 1)
-            q = [first + i for i in ((0, 1, 2, 3) if side else (3, 2, 1, 0))]
-            tri.addVertices(q[0], q[1], q[2])
-            tri.addVertices(q[0], q[2], q[3])
+    # 고리: (y, 안으로 줄인 정도, y 쪽으로 기운 정도). 막힌 모양은 양 끝 모서리도 깎음
+    b = min(0.006, (y1 - y0) / 3)
+    rings = ((y0, b, -1), (y0 + b, 0, 0), (y1 - b, 0, 0), (y1, b, 1)) if caps else ((y0, 0, 0), (y1, 0, 0))
+    k, around = len(rings), 0.0
+    for i, (x, z, nx, nz) in enumerate(profile):
+        around += math.dist(profile[i - 1][:2], (x, z)) if i else 0.0
+        for j, (y, inset, lean) in enumerate(rings):
+            v.addData3(x - inset * nx, y, z - inset * nz)
+            n.addData3(nx, lean, nz)
+            t.addData2(y / 0.45, around / 0.45)
+            if i and j:
+                a = k * i + j
+                tri.addVertices(a - k - 1, a - k, a)
+                tri.addVertices(a - k - 1, a, a - 1)
+    for y, inset, side in (rings[0], rings[-1]) if caps else ():
+        first = data.getNumRows()
+        for i, (x, z, nx, nz) in enumerate(profile):
+            v.addData3(x - inset * nx, y, z - inset * nz)
+            n.addData3(0, side, 0)
+            t.addData2(x / 0.45, z / 0.45)
+            if i > 1:
+                tri.addVertices(first, first + i - 1, first + i)
     geom = Geom(data)
     geom.addPrimitive(tri)
-    node = GeomNode("tray_box")
+    node = GeomNode("tray_part")
     node.addGeom(geom)
     np_ = parent.attachNewNode(node)
-    np_.setLightOff()
+    np_.setTwoSided(True)
+    m = Material()
+    m.setBaseColor((1, 1, 1, 1))
+    np_.setMaterial(m)
     return np_
 
 
@@ -165,12 +189,28 @@ class Tray:
         rail = self.root.attachNewNode("rail")
         rail.setPos(0, self.y0, -R)
         rail.setP(math.degrees(math.atan(SLOPE)))
-        L, t, wood, trim = self.y1 - self.y0, 0.008, (0.30, 0.17, 0.08, 1), (0.16, 0.09, 0.05, 1)
-        _box(rail, (-1.25 * R, -t, -t), (1.25 * R, L, 0), (0.035, 0.09, 0.115, 1))  # 바닥 (천 색)
-        _box(rail, (-1.25 * R - t, -t, -2 * t), (-1.25 * R, L, 0.7 * R), wood)  # 바깥 벽
-        _box(rail, (1.25 * R, -t, -2 * t), (1.25 * R + t, L, 0.7 * R), wood)
-        _box(rail, (-1.25 * R - t, -2 * t, -2 * t), (1.25 * R + t, 0, 0.9 * R), trim)  # 멈춤판
-        _box(rail, (-1.25 * R - t, L - 3 * R, -2 * t), (1.25 * R + t, L + t, 2 * R + 0.003 - SLOPE * L), trim)  # 공이 나오는 통
+        L, t, out = self.y1 - self.y0, 0.008, 0.022
+        wood, felt, hide = (self.table.findTexture(k + "*") for k in ("Wood048", "Fabric059", "pocket_texture"))
+
+        def part(profile, y0, y1, tex, kind, shade=1.0, caps=True):
+            node = _extrude(rail, profile, y0, y1, caps)
+            if tex:
+                node.setTexture(tex)
+            node.setColorScale(shade, shade, shade, 1)
+            look.dress(node, kind, table_render._table)
+
+        w, low = 1.25 * R, -0.045
+        xs = np.linspace(-w, w, 13)  # 가운데가 살짝 파인 천 홈
+        slope = 0.7 * R / w ** 2
+        groove = [(x, slope / 2 * x * x, -slope * x / math.hypot(1, slope * x), 1 / math.hypot(1, slope * x)) for x in xs]
+        part(groove, 0, L, felt, look.CLOTH, 0.7, caps=False)
+        part(_round(-w - 0.001, low, w + 0.001, -0.002, 0.001), 0, L, wood, look.WOOD)  # 밑판
+        part(_round(-w - out, low, -w, 0.7 * R, 0.007), -t, L, wood, look.WOOD)  # 바깥 벽
+        part(_round(w, low, w + t, 0.7 * R, 0.003), -t, L, wood, look.WOOD)  # 당구대 쪽 벽
+        part(_round(-w - out, low, w + t, 0.9 * R, 0.008), -out, 0, hide, look.LEATHER)  # 멈춤판
+        part(_round(-w - out, low, w + t, 2 * R + 0.003 - SLOPE * L, 0.026), L - 2.4 * R, L + t, hide, look.LEATHER)  # 공이 나오는 통
+        hole = [(R * math.cos(a), R + R * math.sin(a), 0, 0) for a in np.linspace(0, 2 * math.pi, 33)]
+        part(hole, L - 2.4 * R - 0.001, L - 2.4 * R, hide, look.LEATHER, 0.15)  # 통의 구멍
 
     def place(self, i: int, b: dict) -> None:
         y = b["move"][0]

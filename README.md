@@ -65,7 +65,7 @@ python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미�
   → `dist3d/relay/pool3d-relay.exe` 하나만 옮겨 실행 (`--port N` 으로 포트 변경, 방화벽에서 TCP 50556 인바운드 허용).
   EXE: `.venv\Scripts\python -m PyInstaller --noconfirm --name pool3d --windowed --distpath dist3d --workpath build3d --specpath build3d --paths . --collect-all pooltool --collect-all panda3d --collect-all direct --collect-all simplepbr --collect-all gltf --collect-all numba --collect-all llvmlite --hidden-import sim.pool3d_ko --hidden-import sim.pool3d_ai --hidden-import sim.pool3d_net --hidden-import sim.pool3d_auth --hidden-import sim.pool3d_menu sim/pool3d.py` → `dist3d/pool3d/` (약 460MB, zip 약 200MB). 배포할 땐 `firebase_api_key.txt`, `relay.txt` 를 exe 옆에.
   빌드 뒤 zip 전에 `dist3d/pool3d/pool3d.exe --warmup` 한 번 (물리 코드 컴파일 약 1분 → exe 폴더에 캐시, 안 하면 받은 사람이 첫 판에 1분 기다림).
-  AMD 그래픽에서 simplepbr 이 죽어서 PBR 없이 그림. 시작하자마자 죽으면 `~/.config/pooltool/general.yaml` 의 `gl_version` 을 3.3 으로.
+  AMD 그래픽에서 simplepbr(GLSL 3.30)이 죽어서 GLSL 1.20 전용 셰이더(`sim/pool3d_look.py`)로 그림. 셰이더를 못 쓰는 PC 에서는 저절로 기본 화면.
 - **시뮬 추천** (`sim/search.py`): 공이 멈추면 별도 프로세스에서 상위 샷 × 파워 3 × 당점 3 을 시뮬 → 들어가고 다음 샷이 가장 쉬운 조합을
   오버레이에 하늘색 점선(큐볼이 멈출 자리 + 당점/파워)으로. 3~8초 걸림.
 - **자가 학습** (`sim/selfplay.py`): 무작위 배치에서 실수 섞어 연속으로 쳐서 런아웃 길이로 planner 설정을 좌표 탐색.
