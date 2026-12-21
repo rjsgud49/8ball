@@ -1,5 +1,5 @@
-"""pooltool 8볼 1:1 네트워크 대전 (방 만들기 / 방 코드 또는 IP 로 참가). TCP 한 줄 = JSON 메시지 하나.
-중계 서버(sim/pool3d_relay.py)가 설정돼 있으면 둘 다 서버로 접속해 방 코드로 만남 (포트포워딩 불필요),
+"""pooltool 8볼 1:1 네트워크 대전 (방 만들기 / 방 목록 또는 IP 로 참가). TCP 한 줄 = JSON 메시지 하나.
+중계 서버(sim/pool3d_relay.py)가 설정돼 있으면 둘 다 서버로 접속해 방 목록에서 만남 (포트포워딩 불필요),
 없거나 닿지 않으면 방장 PC 로 직접 접속 (같은 공유기 / 포트포워딩).
 방장 = Player 1 (먼저 브레이크). 샷마다 친 쪽이 큐 값 + 치기 직전 모든 공 위치를 보내고 (shot),
 계산이 끝나면 결과 = 공마다 움직임 기록 + 이벤트를 보냄 (result). 받는 쪽은 직접 계산하지 않고 그 결과를 그대로 씀
@@ -278,7 +278,7 @@ def _hello(sock: socket.socket, msg: dict):
 
 
 def _peer_name(got: dict) -> str:
-    """상대가 보낸 닉네임 (확인 안 된 값) → 화면이 깨지지 않게 한 줄, 20자까지."""
+    """상대(또는 방 목록)가 보낸 닉네임 (확인 안 된 값) → 화면이 깨지지 않게 한 줄, 20자까지."""
     return " ".join(str(got.get("name", "")).split())[:20] or "상대"
 
 
@@ -320,6 +320,18 @@ def _relay_line(sock) -> dict:
 RELAY_ERRORS = {"no_room": "방이 없거나 이미 끝났습니다", "busy": "방에 이미 상대가 있습니다", "full": "중계 서버가 가득 찼습니다"}
 
 
+def relay_rooms(addr: tuple, timeout: float = 5.0) -> list[tuple[str, str]]:
+    """상대를 기다리는 방: [(방 코드, 방장 닉네임)], 새 방부터."""
+    with socket.create_connection(addr, timeout=timeout) as sock:
+        sock.sendall(_line({"relay": "list"}))
+        with sock.makefile("rb") as f:
+            got = json.loads(f.readline(65536) or b"null")
+    rooms = got.get("rooms") if isinstance(got, dict) else None
+    if not isinstance(rooms, list):  # 목록을 모르는 예전 서버는 그냥 끊음
+        raise ConnectionError("중계 서버가 예전 버전")
+    return [(r["room"], _peer_name(r)) for r in rooms if isinstance(r, dict) and is_room_code(str(r.get("room")))]
+
+
 def relay_join(addr: tuple, code: str, timeout: float) -> socket.socket:
     """참가자: 중계 서버에서 방 code 의 방장과 짝지어진 소켓. 방이 없으면 ConnectionRefusedError (방장이 나감)."""
     sock = socket.create_connection(addr, timeout=timeout)
@@ -343,8 +355,9 @@ class RelayRoom:
     REFRESH = 30.0  # 초: 새 대기 줄을 엶 (방장 쪽 네트워크가 잠깐 끊겼다 와도 살아 있는 줄이 있게. 서버는 60초 뒤 정리)
     SETTLE = 5.0    # 초: 더 새 줄이 생기고 이만큼 지났는데 조용한 줄은 닫음 (서버는 가장 새 줄부터 짝지음 → 다시 쓰일 일 없음)
 
-    def __init__(self, addr: tuple) -> None:
-        self.addr, self.room, self.key = addr, None, None
+    def __init__(self, addr: tuple, name: str = "") -> None:
+        self.addr, self.name, self.room, self.key = addr, name, None, None
+        self.open = True  # 방 목록에 보임
         self.closed = False
         self._timeout: float | None = None
         self._lines: list[tuple[socket.socket, float]] = []  # (대기 줄, 연 때). 서버는 가장 최근 줄부터 짝지음
@@ -353,8 +366,8 @@ class RelayRoom:
     def _register(self) -> None:
         sock = socket.create_connection(self.addr, timeout=5)
         try:
-            sock.sendall(_line({"relay": "host"} if self.room is None else
-                               {"relay": "host", "room": self.room, "key": self.key}))
+            sock.sendall(_line({"relay": "host", "open": self.open, **(
+                {"name": self.name} if self.room is None else {"room": self.room, "key": self.key})}))
             got = _relay_line(sock)
             if "room" not in got:
                 raise ConnectionError(RELAY_ERRORS.get(got.get("msg"), "중계 서버 오류"))
@@ -363,6 +376,14 @@ class RelayRoom:
             raise
         self.room, self.key = got["room"], got["key"]
         self._lines.append((sock, time.monotonic()))
+
+    def unlist(self) -> None:
+        """대전 시작: 끊겨서 다시 잇는 동안에도 목록에 안 보이게 서버에 알림."""
+        self.open = False
+        try:
+            self._register()
+        except (OSError, ValueError):  # 다음 새 줄에서 알려짐
+            pass
 
     def settimeout(self, t: float | None) -> None:
         self._timeout = t
@@ -419,11 +440,12 @@ class RelayRoom:
             _shut(sock)
 
 
-def listen(ports=PORTS, relay: bool = True):
-    """방 만들기: 중계 서버가 설정돼 있으면 거기 방(RelayRoom), 아니면(또는 서버에 못 닿으면) ports 를 차례로 연 소켓."""
+def listen(ports=PORTS, relay: bool = True, name: str = ""):
+    """방 만들기: 중계 서버가 설정돼 있으면 거기 방(RelayRoom), 아니면(또는 서버에 못 닿으면) ports 를 차례로 연 소켓.
+    name = 방 목록에 보일 방장 닉네임."""
     if relay and RELAY[0] is not None:
         try:
-            return RelayRoom(RELAY[0])
+            return RelayRoom(RELAY[0], name)
         except (OSError, ValueError) as e:
             log("relay unreachable, direct:", type(e).__name__, e)
     err = None
@@ -452,7 +474,7 @@ def host(name: str, port: int | None = None, timeout: float | None = None, stop:
     """방 만들기: 한 명이 접속할 때까지 대기 (stop 이 켜지면 중단). 말이 없거나 버전이 다른 접속은 끊고 계속 기다림.
     srv = listen() 으로 미리 연 소켓 (주소를 먼저 보여 주려고). 없으면 port(없으면 PORTS) 로 엶."""
     if srv is None:
-        srv = listen((port,), relay=False) if port is not None else listen()
+        srv = listen((port,), relay=False) if port is not None else listen(name=name)
     srv.settimeout(0.5)
     waited = 0.0
     try:
@@ -477,6 +499,8 @@ def host(name: str, port: int | None = None, timeout: float | None = None, stop:
             if stop is not None and stop.is_set():  # 인사하는 사이에 취소함
                 _shut(sock)
                 raise ConnectionError("취소됨")
+            if isinstance(srv, RelayRoom):
+                srv.unlist()
             peer = Peer(sock, f, name, _peer_name(got), seed, sid, srv=srv)  # srv 는 다시 접속용으로 계속 엶
             break
     except BaseException:

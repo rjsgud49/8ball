@@ -1358,7 +1358,7 @@ def main() -> None:
     elif args.ai:
         set_session(**ai_session(args.name, args.noise))
     elif args.host:
-        srv = net.listen()
+        srv = net.listen(name=args.name)
         print(f"방 만들기: 상대는 {net.address(srv)} 로 참가. 기다리는 중...", flush=True)
         from sim.pool3d_menu import load_rules
 

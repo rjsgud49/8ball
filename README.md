@@ -53,13 +53,14 @@ python sim/make_samples.py --n 8              # samples/ 다시 생성 (이미�
   마우스 조준·클릭으로 치기, 휠/1~0 파워, W/S 밀어/끌어, A/D 옆회전, R 새 게임. 간이 8볼 규칙(파울 → 공 프리, 8번 일찍 넣으면 패배).
 - **3D 당구** (`sim/pool3d.py`): 오픈소스 [pooltool](https://github.com/ekiefl/pooltool) (Apache 2.0) 8볼 + 한글 + AI 상대 + 1:1 네트워크 대전.
   `.venv\Scripts\pip install -r requirements-3d.txt` →
-  `.venv\Scripts\python sim/pool3d.py` (전체화면, 게임 안 메뉴: AI 대전 · 친구와 대전(방 만들기/방 코드·IP 로 참가) · 같은 PC 2인, 오른쪽 위 닉네임 = 계정(로그인/가입/닉네임), 아래 = 룰 · 설정 · 종료. `--windowed` = 창 모드). 게임 끝나면 R = 다시 하기, Esc = 메뉴. 게임 중 Esc = 설정창(감도 · 소리 · 화면).
+  `.venv\Scripts\python sim/pool3d.py` (전체화면, 게임 안 메뉴: AI 대전 · 친구와 대전(방 만들기 / 방 목록에서 참가) · 같은 PC 2인, 오른쪽 위 닉네임 = 계정(로그인/가입/닉네임), 아래 = 룰 · 설정 · 종료. `--windowed` = 창 모드). 게임 끝나면 R = 다시 하기, Esc = 메뉴. 게임 중 Esc = 설정창(감도 · 소리 · 화면).
   AI(`sim/pool3d_ai.py`)는 후보 샷을 pooltool 물리+규칙으로 미리 쳐 보고 고르며, 실제 결과를 난이도별로 `out/pool3d_ai_<조준 오차>.json` 에 쌓아 학습.
-  네트워크(`sim/pool3d_net.py`)는 샷마다 큐 값 + 공 위치 전송. 중계 서버가 있으면 방 코드로 만나고 (포트포워딩 불필요),
+  네트워크(`sim/pool3d_net.py`)는 샷마다 큐 값 + 공 위치 전송. 중계 서버가 있으면 방 목록에서 만나고 (포트포워딩 불필요),
   없으면 방장 PC 로 직접 TCP 50555 (같은 공유기 / 포트포워딩). 한글은 `sim/pool3d_ko.py`.
   **중계 서버** (`sim/pool3d_relay.py`, 표준 라이브러리만): 인터넷에서 닿는 서버(작은 VPS 하나면 충분, 한 판 1MB 안팎)에서
   `python sim/pool3d_relay.py` (TCP 50556 열기) → 게임 폴더(exe 옆 또는 프로젝트 폴더)의 `relay.txt` 에 `서버주소` 또는 `서버주소:포트`
-  (환경변수 `POOL3D_RELAY` 도 됨). 방장 화면에 6자리 방 코드가 나오고 상대는 그 코드로 참가. 서버에 못 닿으면 저절로 IP 직접 접속.
+  (환경변수 `POOL3D_RELAY` 도 됨). 방을 만들면 "닉네임의 방" 으로 목록에 보이고 (같은 서버를 쓰는 누구에게나) 상대는 눌러서 참가. 서버에 못 닿으면 IP 직접 접속.
+  게임과 서버는 같은 버전으로 (예전 서버는 방 목록을 모름).
   리눅스에서 계속 켜 두기: systemd 서비스로 `ExecStart=/usr/bin/python3 /opt/pool3d/pool3d_relay.py`, `Restart=always`.
   Python 없는 윈도우 PC용 exe: `pyinstaller --onefile --name pool3d-relay --distpath dist3d/relay --workpath build3d/relay --specpath build3d/relay sim/pool3d_relay.py`
   → `dist3d/relay/pool3d-relay.exe` 하나만 옮겨 실행 (`--port N` 으로 포트 변경, 방화벽에서 TCP 50556 인바운드 허용).

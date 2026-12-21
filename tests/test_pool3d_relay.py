@@ -1,4 +1,4 @@
-"""중계 서버로 친구와 대전: 방 코드로 만나기, 끊겼다 다시 잇기, 방장이 나감, 서버에 못 닿으면 직접 접속."""
+"""중계 서버로 친구와 대전: 방 목록으로 만나기, 끊겼다 다시 잇기, 방장이 나감, 서버에 못 닿으면 직접 접속."""
 import asyncio
 import threading
 import time
@@ -94,6 +94,59 @@ def test_host_vanishes_guest_gives_up(server, monkeypatch):
     _until(lambda: g.closed, 5)
     with pytest.raises(ConnectionError):
         net.RemotePlayer(g).decide(None, None)
+
+
+def test_room_list(server, monkeypatch):
+    """기다리는 방만 목록에: 대전을 시작하면 (끊겨서 다시 잇는 동안에도) 빠지고, 방장이 취소하면 사라짐."""
+    assert net.relay_rooms(server) == []
+    a, b = net.listen(name="  철수\n"), net.listen(name="영희" * 20)
+    assert net.relay_rooms(server) == [(b.room, "영희" * 10), (a.room, "철수")]
+    b.close()
+    _until(lambda: net.relay_rooms(server) == [(a.room, "철수")], 3)
+    res = {}
+    t = _thread(lambda: res.update(h=net.host("철수", srv=a)))
+    g = net.join(net.relay_rooms(server)[0][0], "손님", timeout=5)
+    t.join(5)
+    try:
+        assert net.relay_rooms(server) == []
+        g._dial = lambda: (_ for _ in ()).throw(OSError())  # 참가자가 못 돌아오는 동안
+        net._shut(g._sock)
+        _until(lambda: not res["h"].up)
+        for _ in range(10):
+            assert net.relay_rooms(server) == []
+            time.sleep(0.05)
+    finally:
+        g.close()
+        res["h"].close()
+
+
+def test_room_stays_listed_after_bad_guest(server):
+    """버전이 다른 손님이 들어왔다 나가도 방은 목록에 그대로."""
+    srv = net.listen(name="방장")
+    stop = threading.Event()
+
+    def wait():
+        try:
+            net.host("방장", srv=srv, stop=stop)
+        except ConnectionError:
+            pass
+
+    t = _thread(wait)
+    bad = net.relay_join(server, srv.room, 5)
+    bad.sendall(b'{"t": "hello", "v": 1}\n')
+    _until(lambda: net.relay_rooms(server) == [(srv.room, "방장")], 5)
+    net._shut(bad)
+    stop.set()
+    t.join(5)
+
+
+def test_old_server_without_list(monkeypatch):
+    import socket
+
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        _thread(lambda: s.accept()[0].close())
+        with pytest.raises((ConnectionError, ValueError)):
+            net.relay_rooms(s.getsockname())
 
 
 def test_unknown_code(server):

@@ -1,11 +1,13 @@
-"""친구와 대전 중계 서버: 방장과 참가자가 둘 다 여기로 접속 → 방 코드로 짝지어 바이트를 그대로 넘겨줌 (게임 내용은 안 봄).
+"""친구와 대전 중계 서버: 방장과 참가자가 둘 다 여기로 접속 → 방 목록에서 고른 방으로 짝지어 바이트를 그대로 넘겨줌 (게임 내용은 안 봄).
 공유기 포트포워딩 없이 인터넷 너머 친구와 대전하려고. 표준 라이브러리만 씀:
   python sim/pool3d_relay.py [--port 50556]
 게임 쪽: exe/프로젝트 폴더의 relay.txt 또는 환경변수 POOL3D_RELAY 에 "서버주소[:포트]" (sim/pool3d_net.relay_address).
 
 접속 첫 줄 (JSON 한 줄):
-  {"relay": "host"}                          → {"room": 코드, "key": 비밀}  새 방
+  {"relay": "host", "name": 닉네임, "open": true} → {"room": 코드, "key": 비밀}  새 방
   {"relay": "host", "room": 코드, "key": 비밀} → 같은 방에 대기 줄 하나 더 (방장이 늘 하나 열어 둠: 다시 접속 받기용)
+                                               "open" = 목록에 보일지 (대전을 시작한 방장은 false)
+  {"relay": "list"}                          → {"rooms": [{"room": 코드, "name": 닉네임}, ...]}  상대를 기다리는 방, 새 방부터
   {"relay": "join", "room": 코드}             → 대기 중인 방장 줄과 짝지음, 없으면 {"t": "error", "msg": "no_room" | "busy"}
 짝지어지면 양쪽에 {"t": "paired"} 한 줄 후 그대로 중계. 한쪽이 끊으면 다른 쪽도 끊음.
 방은 대기 줄도 진행 중인 대전도 없으면 사라짐.
@@ -24,12 +26,14 @@ WAIT = 60.0        # 초: 방장 대기 줄 최대 유지 (방장은 30초마다
 IDLE = 120.0       # 초: 대전 중 아무 데이터도 없으면 끊음 (게임은 1초마다 ping)
 MAX_WAITING = 3    # 방마다 대기 줄 수
 MAX_ROOMS = 10000
+MAX_LIST = 50     # 목록 한 번에 보내는 방 수
 # shortcut: IP 별 접속 수 제한 없음. 공개 서버에서 누가 방을 마구 만들면 MAX_ROOMS 에서 막힘 → 그땐 IP 별 제한 추가
 
 
 class Room:
-    def __init__(self, key: str) -> None:
-        self.key = key
+    def __init__(self, key: str, name: str) -> None:
+        self.key, self.name = key, name
+        self.open = False
         self.waiting: list[asyncio.Future] = []  # 방장 대기 줄마다: 참가자 (reader, writer) 를 받을 자리
         self.active = 0
 
@@ -59,10 +63,18 @@ class Relay:
                 await self._host(reader, writer, msg)
             elif msg.get("relay") == "join":
                 await self._join(reader, writer, str(msg.get("room", "")).strip().upper())
+            elif msg.get("relay") == "list":
+                _send(writer, {"rooms": self._list()})
+                await writer.drain()
         except (OSError, ValueError, asyncio.TimeoutError):
             pass
         finally:
             writer.close()
+
+    def _list(self) -> list[dict]:
+        found = [{"room": code, "name": r.name} for code, r in reversed(self.rooms.items())
+                 if r.open and r.waiting and r.active == 0]
+        return found[:MAX_LIST]
 
     async def _host(self, reader, writer, msg: dict) -> None:
         code = msg.get("room")
@@ -70,10 +82,11 @@ class Relay:
             if len(self.rooms) >= MAX_ROOMS:
                 return _send(writer, {"t": "error", "msg": "full"})
             code = self._new_code()
-            self.rooms[code] = Room(secrets.token_hex(16))
+            self.rooms[code] = Room(secrets.token_hex(16), str(msg.get("name", ""))[:20])
         elif code not in self.rooms or not secrets.compare_digest(self.rooms[code].key, str(msg.get("key", ""))):
             return _send(writer, {"t": "error", "msg": "no_room"})  # 방 비밀을 모르면 남의 방에 대기 줄을 못 끼움
         room = self.rooms[code]
+        room.open = msg.get("open") is True
         _send(writer, {"room": code, "key": room.key})
         fut = asyncio.get_running_loop().create_future()
         room.waiting.append(fut)

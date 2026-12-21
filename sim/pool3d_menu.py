@@ -75,7 +75,8 @@ def save_rules(rules: dict) -> None:
 
 GUEST = STATE.parent / "guest_name.txt"
 
-S = SimpleNamespace(auth=None, acct=None, msg="", start=None, host=None, busy=False)
+S = SimpleNamespace(auth=None, acct=None, msg="", start=None, host=None, busy=False,
+                    rooms=None)  # rooms = 방 목록 (None = 아직 안 받음, 예외 = 서버에 못 닿음)
 
 
 def _say(msg: str, menu: str) -> None:
@@ -503,16 +504,65 @@ class AIMenu(_Menu):
 class NetMenu(_Menu):
     name = "pool3d_net"
     title_text = "친구와 대전"
+    SHOWN, EVERY = 8, 3.0  # 화면에 들어가는 방 수, 목록 새로고침 간격 (초)
 
     def populate(self) -> None:
+        msg = S.msg
         self.head()
         if S.auth is not None and not (S.acct and S.acct.verified):
             self.add_text(MenuText.create(text="이메일 인증된 계정으로 로그인하세요."))
             self.add_button(_btn("계정 메뉴로", MenuNavigator.go_to_menu("pool3d_account")))
             return
-        self.add_button(_btn("방 만들기", self.host))
-        self.inp("ip", "방 코드 또는 IP", on_enter=lambda _: self.join())
-        self.add_button(_btn("참가", self.join))
+        self.add_button(_btn("방 만들기", self.host, primary=True))
+        if net.RELAY[0] is not None:
+            self.section("방 목록")
+            if isinstance(S.rooms, list):
+                for code, name in S.rooms[:self.SHOWN]:
+                    self.add_button(_btn(f"{name}의 방", lambda c=code: self.join(c)), "참가")
+            if not isinstance(S.rooms, Exception):
+                if not S.rooms:
+                    self.add_text(MenuText.create(text="불러오는 중..." if S.rooms is None else "아직 열린 방이 없습니다."))
+                return self.watch(msg)
+            self.add_text(MenuText.create(text="서버에 연결할 수 없습니다. 같은 공유기에서는 IP 로 참가할 수 있습니다."))
+            S.rooms = None  # 다음에 이 화면을 열면 다시 시도
+        self.inp("ip", "상대 IP", on_enter=lambda _: self.join(self.value("ip")))
+        self.add_button(_btn("참가", lambda: self.join(self.value("ip"))))
+
+    def watch(self, msg: str) -> None:
+        """이 화면이 떠 있는 동안 EVERY 초마다 목록을 새로 받아, 달라졌을 때만 다시 그림 (보이던 안내 msg 는 유지)."""
+        from pooltool.ani import tasks
+
+        box = {"next": 0.0, "thread": None}
+
+        def fetch():
+            try:
+                box["got"] = net.relay_rooms(net.RELAY[0])
+            except (OSError, ValueError) as e:
+                box["got"] = e
+
+        def poll(task):
+            if S.busy:
+                return task.cont
+            if box["thread"] is None:
+                if task.time >= box["next"]:
+                    box["thread"] = threading.Thread(target=fetch, daemon=True)
+                    box["thread"].start()
+            elif not box["thread"].is_alive():
+                box.update(thread=None, next=task.time + self.EVERY)
+                if box["got"] != S.rooms:
+                    S.rooms = box["got"]
+                    _say(msg, self.name)
+                    return task.done
+            return task.cont
+
+        tasks.remove("pool3d_rooms")
+        tasks.add(poll, "pool3d_rooms")
+
+    def hide(self) -> None:
+        from pooltool.ani import tasks
+
+        tasks.remove("pool3d_rooms")
+        super().hide()
 
     def host(self) -> None:
         def ready(r, err):
@@ -533,10 +583,10 @@ class NetMenu(_Menu):
             h["thread"].start()
             MenuRegistry.show_menu("pool3d_host")
 
-        _bg(self.name, lambda: (check_login(), net.listen()), ready)
+        _bg(self.name, lambda: (check_login(), net.listen(name=my_name())), ready)
 
-    def join(self) -> None:
-        ip = self.value("ip")
+    def join(self, ip: str) -> None:
+        """ip = 상대 IP, 또는 목록에서 고른 방의 코드."""
         if not ip:
             return _say("상대 IP 를 입력하세요.", self.name)
 
@@ -544,7 +594,7 @@ class NetMenu(_Menu):
             if isinstance(err, PermissionError):
                 return _say(str(err), self.name)
             if err is not None:
-                return _say(f"{ip} 에 접속 못 함: {err}", self.name)
+                return _say(f"접속 못 함: {err}", self.name)
             S.start.net(peer, host=False)
 
         def go():
@@ -560,10 +610,10 @@ class HostWaitMenu(_Menu):
 
     def populate(self) -> None:
         self.head(back=None)
-        addr = S.host["addr"] if S.host else net.local_ip()
         if S.host and S.host["relay"]:
-            self.add_text(MenuText.create(text=f"방 코드: {addr}"))
+            self.add_text(MenuText.create(text=f"방 목록에 '{my_name()}의 방' 으로 보입니다."))
         else:
+            addr = S.host["addr"] if S.host else net.local_ip()
             self.add_text(MenuText.create(text=f"내 주소: {addr}"))
             if net.RELAY[0] is not None:
                 self.add_text(MenuText.create(text="중계 서버 연결 실패: 같은 공유기에서만 참가 가능"))
