@@ -17,7 +17,7 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 API = "https://api.github.com/repos/rjsgud49/8ball/releases/latest"
 PAGE = "github.com/rjsgud49/8ball/releases"
 ASSET, FOLDER, EXE = "pool3d-win64.zip", "pool3d", "pool3d.exe"

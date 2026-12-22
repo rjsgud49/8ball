@@ -369,8 +369,11 @@ def setup_window(windowed: bool) -> None:
     """저장된 화면 모드로 창을 엶. 전체화면 = 테두리 없는 창을 화면 크기로 (Panda 진짜 전체화면은 해상도 전환 + pooltool 이 꺼 둠)."""
     import ctypes
 
-    from panda3d.core import loadPrcFileData
+    from panda3d.core import Filename, loadPrcFileData
 
+    icon = Path(getattr(sys, "_MEIPASS", ROOT)) / "asset" / "icon.ico"  # 창·작업 표시줄 아이콘 (exe 파일 아이콘은 빌드 --icon)
+    if icon.exists():
+        loadPrcFileData("pool3d-icon", f"icon-filename {Filename.fromOsSpecific(str(icon)).getFullpath()}")
     ctypes.windll.user32.SetProcessDPIAware()  # 배율 125% 등에서도 실제 픽셀 크기
     if windowed and options.O["display"] == "full":
         options.O["display"] = "1280x800"
